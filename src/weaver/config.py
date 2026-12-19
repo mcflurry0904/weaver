@@ -108,7 +108,14 @@ class WeaverConfig(Contract):
     @model_validator(mode="after")
     def validate_geometry(self) -> Self:
         url = urlsplit(self.gateway_url)
-        if url.scheme not in {"http", "https"} or not url.hostname or url.query or url.fragment:
+        if (
+            url.username is not None
+            or url.port == 0
+            or url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.query
+            or url.fragment
+        ):
             raise ValueError("invalid gateway_url")
         if self.hand and self.hand.offset_mm[2] <= self.hand.plane_z_mm:
             raise ValueError("hand must be above the screen")
@@ -143,4 +150,11 @@ def resolve_weaver_config_path(config: Path | None = None, preset: str | None = 
 
 def load_config(config: Path | None = None, preset: str | None = None) -> WeaverConfig:
     path = resolve_weaver_config_path(config, preset)
-    return WeaverConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("配置文件需要键值映射")
+    if port := os.getenv("WEAVER_API_PORT"):
+        data.setdefault("api", {})["port"] = port
+    if url := os.getenv("LOOM_GATEWAY_URL"):
+        data["gateway_url"] = url.rstrip("/")
+    return WeaverConfig.model_validate(data)

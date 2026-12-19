@@ -37,3 +37,12 @@
 - 归档三条最终验收轨迹，按业务步骤完成且注入得到验证计任务分，动作命中率另列。HTML 和 JSON 可从事件与原图重建。
 - 弹窗归档二次检查发现，首次点击后 07 图看不清，10 图对比 05 图计数已经改变。恢复时多点了一次。保留原始轨迹，回放中标记迟到变化。新增不稳时补拍、重试前发现变化立即停机，用模拟架和原图验证，不追加付费调用。
 - 同一剧本先核对步骤完成和恢复证据，再按命中动作数除以执行动作数计分。历史弹窗完成 2 步，保留 1 次重复点击警告和 75 分。上滑和漂移均 100 分。
+
+---
+
+## Wave 2 启动约定（多机调度与 :8790 Web 管理面）
+- 2026-12-20：基于 c2f32e2 切出分支 eat/weaver-multislot-scheduler，专注多机抗互斥调度、能源温控、告警熔断、SQLite 与 :8790 FastAPI/单页 Web 控制台。
+- 2026-12-20：本轮严格 0 付费火山 API 调用、0 Colab 实例启动；Web 控制台坚持零构建纯原生 HTML/CSS/JS，不引入 Node/Vite。
+
+## M6
+- 基线已声明三项依赖，已有 WAL 持久化和电源 404/405/501 降级。网关 GET power、PATCH power/{slot}、POST reset、WS power.telemetry 的 payload.slots 与 hardware.alarm 已只读核对。模拟器支持 matrix_8 和 mock_mode_change。工作区启动器读取 WEAVER_API_PORT、LOOM_GATEWAY_URL，不加载平级 .env。

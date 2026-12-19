@@ -51,3 +51,30 @@ def test_config(data):
         WeaverConfig.model_validate(data)
     assert load_config(preset="virtual").scheduler.policies["phone_02"] == "feed_scroll"
     assert load_config().api.port == 8790
+
+
+def test_workspace_overrides(monkeypatch):
+    monkeypatch.setenv("WEAVER_API_PORT", "18790")
+    monkeypatch.setenv("LOOM_GATEWAY_URL", "http://127.0.0.1:18760/")
+    cfg = load_config(preset="virtual")
+    assert cfg.api.port == 18790 and cfg.gateway_url == "http://127.0.0.1:18760"
+    monkeypatch.setenv("WEAVER_API_PORT", "65536")
+    with pytest.raises(ValueError):
+        load_config()
+
+
+async def test_rack_scoped_audit(tmp_path):
+    store = StateStore(tmp_path / "audit.db")
+    await store.open()
+    try:
+        for rack in ("a", "b"):
+            await store.log(rack, "same", "shared", "snapshot", file=rack + ".png")
+            await store.log(rack, "other", "alert", "hardware.alarm", reason="test")
+        assert await store.latest_overlay("same", rack="a") == ("shared", "a.png")
+        assert (await store.events("shared", rack="a"))[0]["rack_id"] == "a"
+        assert len(await store.events("alert", rack="b")) == 1
+        rows = await store.traces(rack="b", slot="same")
+        assert len(rows) == 1 and rows[0]["trace_id"] == "shared"
+        assert not await store.traces(rack="a' OR 1=1")
+    finally:
+        await store.close()

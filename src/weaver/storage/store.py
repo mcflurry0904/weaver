@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS racks(
 CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, ts_ms INTEGER, rack_id TEXT, slot_id TEXT,
  trace_id TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS rack_events ON events(rack_id,slot_id,event,id);
 CREATE INDEX IF NOT EXISTS trace_events ON events(trace_id,id);
 CREATE INDEX IF NOT EXISTS slot_events ON events(slot_id,event,id);
 """
@@ -33,7 +34,11 @@ class StateStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = await aiosqlite.connect(self.path, isolation_level=None)
         self.db.row_factory = aiosqlite.Row
-        await self.db.executescript(SCHEMA)
+        try:
+            await self.db.executescript(SCHEMA)
+        except BaseException:
+            await self.db.close()
+            raise
 
     async def close(self) -> None:
         await self.db.close()
@@ -78,25 +83,29 @@ class StateStore:
             ),
         )
 
-    async def traces(self, limit: int = 50) -> list[dict[str, Any]]:
+    async def traces(
+        self, limit: int = 50, *, rack: str | None = None, slot: str | None = None
+    ) -> list[dict[str, Any]]:
         rows = await self.db.execute_fetchall(
             """SELECT trace_id,rack_id,MAX(slot_id) slot_id,MIN(ts_ms) started_ms,
         MAX(ts_ms) updated_ms,COUNT(*) event_count FROM events
+        WHERE (? IS NULL OR rack_id=?) AND (? IS NULL OR slot_id=?)
         GROUP BY trace_id,rack_id ORDER BY MAX(id) DESC LIMIT ?""",
-            (limit,),
+            (rack, rack, slot, slot, limit),
         )
         return [dict(row) for row in rows]
 
-    async def events(self, trace: str) -> list[dict[str, Any]]:
+    async def events(self, trace: str, *, rack: str | None = None) -> list[dict[str, Any]]:
         rows = await self.db.execute_fetchall(
-            "SELECT * FROM events WHERE trace_id=? ORDER BY id", (trace,)
+            "SELECT * FROM events WHERE trace_id=? AND (? IS NULL OR rack_id=?) ORDER BY id",
+            (trace, rack, rack),
         )
         return [dict(row) | {"payload": json.loads(row["payload"])} for row in rows]
 
-    async def latest_overlay(self, slot: str) -> tuple[str, str] | None:
+    async def latest_overlay(self, slot: str, *, rack: str | None = None) -> tuple[str, str] | None:
         rows = await self.db.execute_fetchall(
-            """SELECT trace_id,payload FROM events WHERE slot_id=? AND event='snapshot' ORDER BY id DESC LIMIT 1""",
-            (slot,),
+            """SELECT trace_id,payload FROM events WHERE slot_id=? AND event='snapshot' AND (? IS NULL OR rack_id=?) ORDER BY id DESC LIMIT 1""",
+            (slot, rack, rack),
         )
         row = next(iter(rows), None)
         if not row:
