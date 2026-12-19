@@ -135,12 +135,17 @@ class SeeDecideActRunner:
         return obs
 
     async def _attempt(self, slot: Slot) -> tuple[ScreenObservation, ActionIntent, Point]:
-        trace = self.out.trace
         before = await self._look(slot, "before")
         self._fresh(before.timestamp_ms)
         intent = self.policy.decide(before, slot)
         if intent is None:
             raise StaleFrame("no actionable target in settled view")
+        return before, intent, await self.execute_intent(slot, before, intent)
+
+    async def execute_intent(
+        self, slot: Slot, before: ScreenObservation, intent: ActionIntent
+    ) -> Point:
+        trace = self.out.trace
         if (await self.gw.slots(trace))[slot.slot_id] != slot:
             raise ValueError("slot changed, refusing stale intent")
         self.out.log("intent", intent=intent.model_dump(mode="json"))
@@ -150,7 +155,7 @@ class SeeDecideActRunner:
         cal = slot.calibration_points
         uv = project(homography(cal.physical_mm, cal.pixel), [final])[0]
         self.out.log("executed", final_mm=final, final_px=uv.tolist(), z_is_down=False)
-        return before, intent, (float(uv[0]), float(uv[1]))
+        return float(uv[0]), float(uv[1])
 
     async def _watch(self) -> None:
         h = self.cal.img_to_mm
