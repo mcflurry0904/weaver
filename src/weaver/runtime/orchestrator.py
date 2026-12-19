@@ -97,7 +97,14 @@ class MultiSlotOrchestrator:
             paused=self.breaker.paused,
             breaker=self.breaker.state,
             active=self.scheduler.active,
+            ready=self.ready,
+            running_slot=self.current.slot_id if self.current else None,
+            expired_count=self.scheduler.expired_count,
             queue_length=len(self.arb.queue),
+            queue=[
+                dict(slot_id=w.slot_id, priority=p.name, kind=w.kind, trace_id=w.trace)
+                for p, _, w in sorted(self.arb.queue)[:20]
+            ],
             running=self.current.trace if self.current else None,
             power_supported=self.gw.power_supported,
             last_power_ms=self.last_power_ms,
@@ -360,8 +367,14 @@ class MultiSlotOrchestrator:
                     self.pending.pop(k, None)
         except DriftDetected:
             f.mark_drift(now_ms())
-            self.pending[k] = w
-            outcome = "drift"
+            if w.source == "retry":
+                f.data.faulted = True
+                f.refresh(now_ms())
+                outcome = "failed"
+                reason = "纠偏后再次漂移，等待人工标定"
+            else:
+                self.pending[k] = w
+                outcome = "drift"
         except Alarm as exc:
             self.alarm(exc)
             reason = str(exc)

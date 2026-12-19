@@ -2,10 +2,11 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse
 
 from ..clients.camera import now_ms
 from ..config import WeaverConfig
@@ -36,7 +37,21 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         finally:
             await rt.close()
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    async def same_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if request.method == "POST" and (
+            request.headers.get("sec-fetch-site") == "cross-site"
+            or (origin is not None and origin != str(request.base_url).rstrip("/"))
+        ):
+            raise HTTPException(403, "拒绝跨站操作")
+
+    app = FastAPI(
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        dependencies=[Depends(same_origin)],
+    )
     root = "/api/v1/racks/{rack_id}"
     single = root + "/slots/{slot_id}"
 
@@ -49,6 +64,19 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         if slot_id not in rt.slots:
             raise HTTPException(404, "unknown slot")
         return rt.slots[slot_id]
+
+    document = Path(__file__).with_name("console.html").read_text(encoding="utf8")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def console() -> HTMLResponse:
+        return HTMLResponse(
+            document,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -91,7 +119,12 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     @app.post(single + "/tasks", status_code=202)
     async def enqueue(rack_id: str, slot_id: str, body: TaskRequest) -> dict[str, str]:
         s = slot(rack_id, slot_id).data
-        if s.paused or s.hot or (s.faulted and body.kind != "recalibrate") or not rt.ready:
+        if (
+            s.paused
+            or s.hot
+            or ((s.drift or s.faulted) and body.kind != "recalibrate")
+            or not rt.ready
+        ):
             raise HTTPException(409, "rack or slot inhibited")
         w = Work(slot_id, Priority.HIGH, body.kind, body.policy, "api")
         await rt.store.log(rt.rack, slot_id, w.trace, "queued", **body.model_dump())
@@ -118,12 +151,14 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         return f.data
 
     @app.get("/api/v1/traces")
-    async def traces(limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
-        return await rt.store.traces(limit)
+    async def traces(
+        limit: int = Query(50, ge=1, le=500), slot_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        return await rt.store.traces(limit, rack=rt.rack, slot=slot_id)
 
     @app.get("/api/v1/traces/{trace_id}")
     async def events(trace_id: str) -> dict[str, Any]:
-        rows = await rt.store.events(trace_id)
+        rows = await rt.store.events(trace_id, rack=rt.rack)
         if not rows:
             raise HTTPException(404, "unknown trace")
         return dict(trace_id=trace_id, events=rows)
@@ -137,17 +172,26 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             raise missing
         base = config.artifacts.resolve()
         path = base / trace_id / filename
-        if path.resolve() != path or not path.is_file():
+        if (
+            not path.is_file()
+            or path.resolve() != path
+            or path.is_symlink()
+            or path.parent.is_symlink()
+        ):
             raise missing
-        rows = await rt.store.events(trace_id)
+        rows = await rt.store.events(trace_id, rack=rt.rack)
         if not any(r["event"] == "snapshot" and r["payload"].get("file") == filename for r in rows):
             raise missing
-        return FileResponse(path, media_type="image/png")
+        return FileResponse(
+            path,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/v1/slots/{slot_id}/latest-overlay.png")
     async def latest(slot_id: str) -> FileResponse:
         slot(rt.rack, slot_id)
-        ref = await rt.store.latest_overlay(slot_id)
+        ref = await rt.store.latest_overlay(slot_id, rack=rt.rack)
         if not ref:
             raise HTTPException(404, "no overlay")
         return await png(*ref)

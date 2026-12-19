@@ -55,6 +55,7 @@ def main() -> None:
         source.add_argument("--preset")
         if name == "serve":
             cmd.add_argument("--db", type=Path)
+            cmd.add_argument("--port", type=int, help="本机管理端口")
         if name == "reset-breaker":
             cmd.add_argument("--reset", action="store_true")
         if name in {"run", "run-once", "recalibrate", "status", "pause", "resume"}:
@@ -75,6 +76,8 @@ def main() -> None:
             data["policy"] = args.policy
         if getattr(args, "db", None):
             data["storage"]["path"] = args.db
+        if getattr(args, "port", None) is not None:
+            data["api"]["port"] = args.port
         config = WeaverConfig.model_validate(data)
         if args.command == "validate-config":
             print(f"OK {config.gateway_url} {config.rack_id}/{config.slot_id}")

@@ -204,3 +204,61 @@ def test_cli_ops(args, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["weaver", *args])
     main()
     assert len(calls) == 1
+
+
+async def test_console_scope_and_queue(admin):
+    client, rt = admin
+    page = await client.get("/")
+    assert page.headers["content-type"].startswith("text/html")
+    assert "default-src 'self'" in page.headers["content-security-policy"]
+    for marker in [
+        "暂停机柜",
+        "暂停槽位",
+        "注入任务",
+        "解除熔断",
+        "刷新叠图",
+        "/api/v1/traces",
+        "latest-overlay.png",
+        "fetch(",
+    ]:
+        assert marker in page.text
+    assert "https://" not in page.text and "<script src" not in page.text
+    assert (
+        await client.post(BASE + "/pause", headers={"Origin": "http://other"})
+    ).status_code == 403
+    assert not rt.breaker.paused
+    t = trace_id()
+    await rt.store.log("other", "phone_01", t, "snapshot", file="01-before.png")
+    assert (await client.get("/api/v1/traces/" + t)).status_code == 404
+    assert not (await client.get("/api/v1/traces")).json()
+    result = await client.post(SINGLE + "/tasks", json={"policy": "feed_scroll"})
+    assert result.status_code == 202
+    rack = (await client.get(BASE)).json()
+    assert rack["queue"][0]["trace_id"] == result.json()["trace_id"]
+    assert rack["queue_length"] == 1 and rack["ready"]
+    assert not (await client.get("/api/v1/traces?slot_id=absent")).json()
+    assert (await client.get("/api/v1/traces?limit=0")).status_code == 422
+
+
+async def test_second_drift_is_isolated(admin, monkeypatch):
+    from weaver.loop.runner import DriftDetected
+
+    _, rt = admin
+    task = Work("phone_01", Priority.HIGH, source="retry")
+
+    async def fail(trace, cal):
+        raise DriftDetected()
+
+    monkeypatch.setattr(rt._runner(task), "run_managed", fail)
+    await rt._execute(task, False, 0)
+    assert rt.slots["phone_01"].data.faulted and not rt.pending
+
+
+@pytest.mark.parametrize(("args", "port"), [([], 18001), (["--port", "18002"], 18002)])
+def test_serve_port_override(monkeypatch, args, port):
+    seen = []
+    monkeypatch.setenv("WEAVER_API_PORT", "18001")
+    monkeypatch.setattr("weaver.cli.uvicorn.run", lambda *a, **k: seen.append(k["port"]))
+    monkeypatch.setattr(sys, "argv", ["weaver", "serve", "--preset", "virtual", *args])
+    main()
+    assert seen == [port]

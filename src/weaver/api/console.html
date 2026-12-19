@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weaver 机柜控制台</title>
+<style>
+:root{--ink:#142c47;--fog:#eef3f5;--line:#cbd7df;--muted:#50687a;--teal:#006f66;--alert:#ad343e;--amber:#93520a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fog);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:var(--ink);color:white}
+.bar,main{max-width:1540px;margin:auto;padding:0 clamp(16px,3.5vw,58px)}
+.bar,.line,.tools,.readings,.brand{display:flex;align-items:center;gap:12px}
+.bar{min-height:64px;flex-wrap:wrap;padding-block:10px}
+.brand{font-size:21px;font-weight:650;letter-spacing:-.5px}
+.brand svg{width:33px;color:#76e6d3}
+.bar small{color:#d6e5ec;border-left:1px solid #60788b;padding-left:14px;font-size:14px}
+.grow{flex:1}
+#network{color:#ffd1a2}
+#network.online{color:#91ead8}
+#network:before,.state:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:2px}
+#time{color:#d6e5ec}
+button,select{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid #bacbd5;border-radius:6px;padding:7px 12px}
+button:hover:not(:disabled){border-color:var(--teal);color:var(--teal);background:#e6f6f3}
+button:disabled,select:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #3187cd;outline-offset:3px}
+button.primary{color:white;background:var(--teal);border-color:var(--teal)}
+button.danger{color:var(--alert)}
+.bar button{color:white;background:#254562;border-color:#567188}
+main{padding-bottom:40px}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;letter-spacing:-.4px}
+h2{font-size:17px}
+h3{font-size:14px}
+.line{justify-content:space-between;flex-wrap:wrap}
+.top{margin:24px 0 18px}
+.tools{flex-wrap:wrap;gap:8px}
+#notice:not(:empty){padding:10px 15px;background:#fff1d9;border-left:4px solid var(--amber);margin-bottom:15px;overflow-wrap:anywhere}
+#notice.ok:not(:empty){background:#dbf3ed;border-color:var(--teal)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(304px,27%);gap:24px}
+#rack{font-weight:400;font-size:18px;color:var(--muted);margin-left:10px}
+#stats{display:flex;background:white;border-radius:9px;padding:16px 0;border:1px solid var(--line);margin-bottom:23px}
+.stat{padding:0 5%;flex:1;white-space:nowrap}
+.stat+.stat{border-left:1px solid var(--line)}
+.stat span,small,.muted{color:var(--muted);font-size:13px}
+.stat strong{display:block;font-size:21px;margin-top:2px}
+.good{color:var(--teal)}.bad{color:var(--alert)}.warm{color:var(--amber)}
+#slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0 22px}
+#slots:empty:before{content:"等待网关返回槽位，请检查网关和机柜连接。";grid-column:1/-1;padding:45px 12px;text-align:center;color:var(--muted)}
+.slot{text-align:left;min-width:0;padding:14px;background:white;border:1px solid var(--line);border-radius:9px}
+.slot[aria-pressed=true]{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal) inset}
+.slot b{font-size:16px;overflow-wrap:anywhere}
+.state{display:block;margin-top:4px;font-size:13px}
+.readings{margin:14px 0;gap:10px;font-size:15px;font-weight:600}
+.phone{width:31px;height:55px;border:2px solid var(--ink);position:relative;border-radius:6px;background:#f1f5f8;padding:2px;flex:none;display:flex;align-items:flex-end}
+.phone i{display:block;background:#82d7c7;width:100%;border-radius:2px}
+.phone:after{content:"";position:absolute;background:var(--ink);width:10px;height:3px;top:1px;left:9px;border-radius:2px}
+.trace{border-top:1px dashed var(--line);padding-top:9px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+aside,.log{background:white;border:1px solid var(--line);border-radius:9px;min-width:0;padding:18px}
+aside{align-self:start}
+aside .tools{margin:14px 0}
+select{flex:1;min-width:100px}
+#imageBox{background:#e8eff2;min-height:164px;display:grid;place-items:center;margin:12px 0;border-radius:5px;padding:8px}
+#imageBox img{display:block;max-height:320px;max-width:100%;margin:auto}
+#imageBox a{min-width:0}
+a{color:var(--teal)}
+#recent{max-height:205px;overflow:auto;margin-top:12px}
+#recent button{border:none;border-top:1px solid var(--line);width:100%;text-align:left;display:flex;gap:12px;justify-content:space-between;padding:9px 0;border-radius:0}
+#recent span,#queue,#detail,#session{overflow-wrap:anywhere}
+#queue{margin-top:9px}
+#detail{max-height:280px;overflow:auto;white-space:pre-wrap;font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;margin:10px 0 0}
+[hidden]{display:none!important}
+@media(max-width:1160px){#slots{grid-template-columns:repeat(2,minmax(0,1fr))}.stat{padding:0 3%}}
+@media(max-width:790px){.layout{grid-template-columns:1fr}.log{margin-top:16px}.bar small,#time{display:none}h1{font-size:22px}.top{margin:16px 0}#slots{gap:8px;margin-bottom:14px}.slot{padding:12px}.stat strong{font-size:17px}#stats{margin-bottom:16px}.stat{padding:0 2%}.tools button{padding:7px 8px}.brand{font-size:18px}.bar{gap:8px}#network{font-size:12px}.bar button{padding:6px 9px}}
+@media(max-width:365px){#stats{flex-wrap:wrap}.stat{flex:1 0 45%}.slot{padding:9px}.readings{font-size:13px;gap:6px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg viewBox="0 0 38 32" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" aria-hidden="true"><path d="M2 4l10 24L23 4m-8 0 11 24L36 4"/></svg>Weaver</div>
+<small>机柜控制台</small><div class="grow"></div>
+<span id="network">正在连接</span><time id="time"></time><button id="reload">刷新</button>
+</div></header>
+<main>
+<div class="line top"><h1>机柜总览<span id="rack"></span></h1><div class="tools">
+<button id="breaker" class="danger" disabled>解除熔断</button><button id="pauseRack" disabled>暂停机柜</button>
+</div></div>
+<div id="notice" role="status"></div>
+<div class="layout">
+<div>
+<div id="stats">
+<div class="stat"><span>熔断器</span><strong id="circuit">—</strong></div>
+<div class="stat"><span>活跃槽位</span><strong id="active">—</strong></div>
+<div class="stat"><span>等待任务</span><strong id="count">—</strong></div>
+<div class="stat"><span>正在充电</span><strong id="charging">—</strong></div>
+</div>
+<div class="line"><h2>槽位监控</h2><small id="session">每 3 秒刷新</small></div>
+<div id="slots"></div>
+<section class="log"><div class="line"><h2>调度与轨迹</h2><small id="age"></small></div>
+<div class="muted" id="queue"></div>
+<div id="recent"></div></section>
+</div>
+<aside id="inspect">
+<div class="line"><h2 id="chosen">选择槽位</h2><button id="pauseSlot" disabled>暂停槽位</button></div>
+<div id="info" class="muted"></div>
+<div class="tools"><select id="policy" aria-label="测试任务"><option value="run_once">默认策略</option><option value="target_grid">点击圆靶</option><option value="feed_scroll">卡片上滑</option><option value="recalibrate">重新标定</option></select><button class="primary" id="submit" disabled>注入任务</button></div>
+<div class="line"><h3>最新视觉叠图</h3><button id="refreshImage" disabled>刷新叠图</button></div>
+<div id="imageBox"><small id="empty">暂无叠图</small><a id="large" target="_blank" rel="noopener" hidden><img id="overlay" alt="槽位最新叠图，点击查看原图"></a></div>
+<div class="line"><h3>轨迹详情</h3><button id="latest" disabled>查看最近轨迹</button></div>
+<pre id="detail">选择下方记录查看事件。</pre>
+</aside>
+</div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), enc=encodeURIComponent;
+const states={IDLE:"空闲",ACTIVE_SESSION:"活跃",CALIBRATION_DRIFT:"标定漂移",PAUSED:"已暂停",COOLDOWN:"冷却中",FAULTED:"已隔离",THERMAL_THROTTLE:"过热休眠"};
+const circuits={CLOSED:"正常",RECOVERING:"复位中",CIRCUIT_OPEN:"已熔断"};
+let rack=null,slots=[],selected="",base="",busy=false,online=false,revision=0,detailRevision=0;
+const chosen=()=>slots.find(s=>s.slot_id===selected);
+const unit=(v,suffix)=>v==null?"—":Number(v.toFixed(1))+suffix;
+const format=ms=>new Date(ms).toLocaleTimeString("zh-CN",{hour12:false});
+function note(text,ok=false){$("notice").textContent=text;$("notice").className=ok?"ok":""}
+async function request(url,body){
+ const opts={cache:"no-store",signal:AbortSignal.timeout(8000)};
+ if(body!==undefined) Object.assign(opts,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const r=await fetch(url,opts);
+ if(!r.ok)throw Error(({409:"状态已变化或操作受保护，请检查机柜和槽位",404:"未找到记录",422:"参数无效"})[r.status]||"请求失败 "+r.status);
+ return r.json();
+}
+function controls(){
+ const s=chosen(), blocked=!online||busy;
+ $("pauseRack").disabled=blocked;
+ $("pauseRack").textContent=rack?.paused?"恢复机柜":"暂停机柜";
+ $("breaker").disabled=blocked||!rack?.connected||rack.breaker!=="CIRCUIT_OPEN";
+ $("pauseSlot").disabled=blocked||!s;
+ $("pauseSlot").textContent=s?.paused?"恢复槽位":"暂停槽位";
+ $("submit").disabled=blocked||!rack?.ready||!s||s.paused||s.hot||((s.faulted||s.drift)&&$("policy").value!=="recalibrate");
+ $("refreshImage").disabled=!s;
+ $("latest").disabled=!s?.last_trace_id;
+}
+function overlay(){
+ const id=selected;
+ $("large").hidden=true;$("empty").hidden=false;$("empty").textContent="读取中…";
+ const url="/api/v1/slots/"+enc(id)+"/latest-overlay.png?t="+Date.now();
+ const img=$("overlay");
+ img.onload=()=>{if(id===selected){$("large").hidden=false;$("empty").hidden=true}};
+ img.onerror=()=>{$("empty").textContent="暂无叠图，请在执行后刷新"};
+ $("large").href=url;img.src=url;
+}
+function inspect(){
+ const s=chosen();
+ $("chosen").textContent=selected||"选择槽位";
+ $("info").textContent=s?(states[s.state]||s.state)+" · 已完成 "+s.completed+" 步 · 连续失败 "+s.failures+" 次":"";
+ controls();
+}
+function select(id){
+ selected=id;detailRevision++;
+ for(const el of $("slots").children)el.setAttribute("aria-pressed",el.dataset.key===id);
+ $("policy").value="run_once";$("detail").textContent="点击最近轨迹查看事件。";inspect();overlay();
+ if(innerWidth<=790)$("inspect").scrollIntoView({block:"start"});
+}
+function card(s){
+ const key=s.slot_id;
+ let b=[...$("slots").children].find(el=>el.dataset.key===key);
+ if(!b){
+  b=document.createElement("button");b.className="slot";b.dataset.key=key;
+  b.innerHTML='<b></b><span class="state"></span><span class="readings"><span class="phone"><i></i></span><span><span></span><br><small></small></span></span><small class="trace"></small>';
+  b.onclick=()=>select(key);$("slots").append(b);
+ }
+ b.setAttribute("aria-pressed",key===selected);
+ b.querySelector("b").textContent=key;
+ const st=b.querySelector(".state");
+ st.textContent=rack.running_slot===key?"执行中":states[s.state]||s.state;
+ st.className="state "+(s.hot||s.faulted?"bad":s.drift||s.paused?"warm":s.active||s.state==="ACTIVE_SESSION"?"good":"muted");
+ const battery=b.querySelector("i");battery.style.height=(s.battery_pct??0)+"%";
+ battery.style.background=s.hot?"#e88d8a":s.battery_pct<=30?"#f1bf68":"#82d7c7";
+ b.querySelector(".readings span span").textContent=unit(s.battery_pct,"%")+(s.charging?" 充电":"");
+ b.querySelector(".readings small").textContent=unit(s.temp_c," °C");
+ const trace=b.querySelector(".trace");trace.title=s.last_trace_id||"";trace.textContent=s.last_trace_id?"轨迹 …"+s.last_trace_id.slice(-9):"尚无轨迹";
+}
+async function showTrace(id){
+ const rev=++detailRevision;
+ try{
+  const data=await request("/api/v1/traces/"+enc(id));
+  if(rev!==detailRevision)return;
+  $("detail").textContent=id+"\n"+data.events.map(e=>format(e.ts_ms)+"  "+e.event+(e.payload.reason?"  "+e.payload.reason:"")).join("\n");
+  if(innerWidth<=790)$("detail").scrollIntoView();
+ }catch(e){note(e.message)}
+}
+function draw(r,items,traces){
+ const first=!selected;
+ rack=r;slots=items;online=true;
+ $("network").textContent=r.fatal?"服务异常":!r.connected?"网关断线":r.paused?"机柜暂停":r.ready?"运行中":"等待就绪";
+ $("network").className=r.ready?"online":"";
+ $("time").textContent=format(Date.now());
+ $("rack").textContent=r.rack_id;
+ $("circuit").textContent=circuits[r.breaker]||r.breaker;
+ $("circuit").className=r.breaker==="CLOSED"?"good":"bad";
+ $("active").textContent=r.active.length+" / "+slots.length;
+ $("count").textContent=r.queue_length;
+ $("charging").textContent=r.power_supported===false?"不支持":r.last_power_ms==null?"—":slots.filter(s=>s.charging).length;
+ $("session").textContent=(!r.connected?"离线 · 数据可能已过期":r.running_slot?"正在执行 "+r.running_slot:"暂无执行动作");
+ $("age").textContent="过期重看 "+r.expired_count+" 次";
+ $("queue").textContent=r.queue.length?"等待执行　"+r.queue.map(w=>w.slot_id+" "+w.priority).join("、"):"当前没有排队任务";
+ if(!chosen())selected=slots[0]?.slot_id||"";
+ for(const b of [...$("slots").children])if(!slots.some(s=>s.slot_id===b.dataset.key))b.remove();
+ slots.forEach(card);inspect();if(first&&selected)overlay();
+ $("recent").replaceChildren();
+ for(const t of traces){
+  const b=document.createElement("button");
+  for(const text of [format(t.updated_ms),t.slot_id||"机柜",t.trace_id,t.event_count+" 个事件"]){
+   const span=document.createElement("span");span.textContent=text;b.append(span);
+  }
+  b.onclick=()=>showTrace(t.trace_id);$("recent").append(b);
+ }
+}
+async function refresh(){
+ const rev=++revision;
+ try{
+  const [r]=await request("/api/v1/racks");
+  const url="/api/v1/racks/"+enc(r.rack_id);
+  const [items,traces]=await Promise.all([request(url+"/slots"),request("/api/v1/traces?limit=10")]);
+  if(rev!==revision)return;
+  base=url;draw(r,items,traces);
+ }catch(e){if(rev===revision){online=false;$("network").textContent="连接失败";$("session").textContent="数据已过期，请检查 Weaver 服务";controls()}}
+}
+async function command(path,body={}){
+ if(busy||!online)return;
+ busy=true;revision++;controls();
+ try{
+  const result=await request(base+path,body);
+  note(result.trace_id?"任务已入队　"+result.trace_id:"操作已确认",true);
+ }catch(e){note(e.message+"。请核对状态后再操作。")}
+ finally{await refresh();busy=false;controls()}
+}
+const slotPath=()=>"/slots/"+enc(selected);
+$("reload").onclick=()=>refresh();
+$("pauseRack").onclick=()=>command(rack.paused?"/resume":"/pause");
+$("pauseSlot").onclick=()=>command(slotPath()+(chosen().paused?"/resume":"/pause"));
+$("policy").onchange=controls;
+$("submit").onclick=()=>{
+ const p=$("policy").value;
+ const body=p==="recalibrate"?{kind:p}:p==="run_once"?{kind:p}:{kind:"run_once",policy:p};
+ command(slotPath()+"/tasks",body);
+};
+$("breaker").onclick=()=>{if(confirm("请先确认机柜安全。将尝试一次不回零复位，检查空闲和抬头状态后解除熔断。"))command("/reset-breaker",{reset:true})};
+$("refreshImage").onclick=overlay;
+$("latest").onclick=()=>showTrace(chosen().last_trace_id);
+async function poll(){if(!busy)await refresh();setTimeout(poll,3000)}
+poll();
+</script>
+</body>
+</html>
