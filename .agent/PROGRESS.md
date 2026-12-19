@@ -3,16 +3,17 @@
 状态标记：`[ ]` 未开始 | `[~]` 进行中 | `[x]` 已完成 | `[!]` BLOCKED
 
 - [x] M0：基线检查、Colab CLI 语法确认与火山引擎联通测试
-- [ ] M1：生成 60+ 张带干扰的屏幕评测数据集与评测脚本
+- [x] M1：生成 60+ 张带干扰的屏幕评测数据集与评测脚本
 - [ ] M2：Colab GPU 多方案评测、拉回报告并销毁云端实例
 - [ ] M3：Weaver `VisionLocator` 接口、本地基线与适配器落地
 - [ ] M4：火山引擎分层客户端 + `Observe/Decide/Act/Verify/Recover` 状态机 + Mock 单测
 - [ ] M5：Trace 落盘与离线评分工具 + 3 个端到端剧本验收 + `reports/overnight_summary.md`
 
 ## 当前状态快照
-- 当前里程碑：M0 已完成
+- 当前里程碑：M1 已完成
 - 累计真实火山 API 调用次数：2 / 60
 - 当前活跃 Colab 会话：无
-- 最近一次 Commit：M0（见 git log）
+- 最近一次 Commit：M1（见 git log）
 - M0 基线 77/77 通过。已核对 colab 主帮助和 8 个子命令，两个密钥均有配置。
 - M0 两档 HTTP 200，JSON 校验通过。status、sessions 均为空。Ruff、mypy 通过。
+- M1 生成 artifacts/vision 下 72 帧和 labels.json，五类单项及混合各 12 帧。反投影、真值 IoU、图像尺寸均通过。

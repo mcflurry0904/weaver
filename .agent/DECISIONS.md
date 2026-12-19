@@ -9,3 +9,6 @@
 - 根目录只有 AGENT.md，已完整读取并按其中的通宵规范执行。保留原有未提交修改。
 - HF 凭据只在 Windows 用户范围可见。colab new -s 名称 --gpu T4，upload -s 名称 本地 远程，exec -s 名称 -f 文件 --timeout 秒，download -s 名称 远程 本地，stop -s 名称 后核对 status 和 sessions。
 - 两档均用 /chat/completions，messages 的 content 放 text 和可选 image_url 数据 URI，thinking.type=disabled，response_format.type=json_object。Lite 红圆小图和 Pro 文本都正确返回，分别 1499、192 token，无需试备用接口。artifacts/ark.sqlite 在发送前用事务占用一次预算，后续共用。
+
+## M1
+- 复用 Phase 1 测试的 grid 素材，画布 640×980。固定种子，靶环中心随机，真值为半径 40 的圆框，不含十字突出部分。按测试槽 72×160 毫米等比例换算。漏检计未命中，距离单列有效预测。
