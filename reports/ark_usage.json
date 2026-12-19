@@ -1,0 +1,414 @@
+[
+  {
+    "number": 1,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1499,
+    "case": "probe"
+  },
+  {
+    "number": 2,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 192,
+    "case": "probe"
+  },
+  {
+    "number": 3,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "normal",
+    "trace": "tr_975dd59e391ea77f57b9850c",
+    "role": "Plan",
+    "ms": 3522,
+    "passed": false
+  },
+  {
+    "number": 4,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "normal",
+    "trace": "tr_e0baae0259b2fe0a16c364a2",
+    "role": "Plan",
+    "ms": 3212,
+    "passed": false
+  },
+  {
+    "number": 5,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "normal",
+    "trace": "tr_e0baae0259b2fe0a16c364a2",
+    "role": "Page",
+    "ms": 2617,
+    "passed": false
+  },
+  {
+    "number": 6,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "normal",
+    "trace": "tr_5b061ff035c497f6cf646f71",
+    "role": "Plan",
+    "ms": 875,
+    "passed": false
+  },
+  {
+    "number": 7,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "popup",
+    "trace": "tr_bd03f04e8a28dd240777b61e",
+    "role": "Plan",
+    "ms": 5507,
+    "passed": false
+  },
+  {
+    "number": 8,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1502,
+    "case": "popup",
+    "trace": "tr_bd03f04e8a28dd240777b61e",
+    "role": "Page",
+    "ms": 1224,
+    "passed": false
+  },
+  {
+    "number": 9,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_bd03f04e8a28dd240777b61e",
+    "role": "Change",
+    "ms": 1605,
+    "passed": false
+  },
+  {
+    "number": 10,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Plan",
+    "ms": 1204,
+    "passed": false
+  },
+  {
+    "number": 11,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Page",
+    "ms": 1589,
+    "passed": false
+  },
+  {
+    "number": 12,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Change",
+    "ms": 2197,
+    "passed": false
+  },
+  {
+    "number": 13,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Page",
+    "ms": 1819,
+    "passed": false
+  },
+  {
+    "number": 14,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 206,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Recovery",
+    "ms": 1926,
+    "passed": false
+  },
+  {
+    "number": 15,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2752,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Change",
+    "ms": 1959,
+    "passed": false
+  },
+  {
+    "number": 16,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Page",
+    "ms": 1163,
+    "passed": false
+  },
+  {
+    "number": 17,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_92cb7d9356768424a0832fa8",
+    "role": "Change",
+    "ms": 1772,
+    "passed": false
+  },
+  {
+    "number": 18,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Plan",
+    "ms": 3060,
+    "passed": true
+  },
+  {
+    "number": 19,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1502,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Page",
+    "ms": 1455,
+    "passed": true
+  },
+  {
+    "number": 20,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Change",
+    "ms": 1857,
+    "passed": true
+  },
+  {
+    "number": 21,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 208,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Recovery",
+    "ms": 1009,
+    "passed": true
+  },
+  {
+    "number": 22,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Page",
+    "ms": 1246,
+    "passed": true
+  },
+  {
+    "number": 23,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Change",
+    "ms": 1608,
+    "passed": true
+  },
+  {
+    "number": 24,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Page",
+    "ms": 1567,
+    "passed": true
+  },
+  {
+    "number": 25,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 206,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Recovery",
+    "ms": 1171,
+    "passed": true
+  },
+  {
+    "number": 26,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2752,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Change",
+    "ms": 2623,
+    "passed": true
+  },
+  {
+    "number": 27,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Page",
+    "ms": 2677,
+    "passed": true
+  },
+  {
+    "number": 28,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "role": "Change",
+    "ms": 2313,
+    "passed": true
+  },
+  {
+    "number": 29,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "drift",
+    "trace": "tr_eb347a8d2e11d07c1e8a6ea7",
+    "role": "Plan",
+    "ms": 973,
+    "passed": false
+  },
+  {
+    "number": 30,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "drift",
+    "trace": "tr_eb347a8d2e11d07c1e8a6ea7",
+    "role": "Page",
+    "ms": 1800,
+    "passed": false
+  },
+  {
+    "number": 31,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "drift",
+    "trace": "tr_eb347a8d2e11d07c1e8a6ea7",
+    "role": "Change",
+    "ms": 1658,
+    "passed": false
+  },
+  {
+    "number": 32,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 224,
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "role": "Plan",
+    "ms": 1020,
+    "passed": true
+  },
+  {
+    "number": 33,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "role": "Page",
+    "ms": 1318,
+    "passed": true
+  },
+  {
+    "number": 34,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "role": "Change",
+    "ms": 2000,
+    "passed": true
+  },
+  {
+    "number": 35,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "role": "Page",
+    "ms": 1514,
+    "passed": true
+  },
+  {
+    "number": 36,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2838,
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "role": "Change",
+    "ms": 1453,
+    "passed": true
+  },
+  {
+    "number": 37,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 226,
+    "case": "feed",
+    "trace": "tr_c52736c1075a6d00781ee77a",
+    "role": "Plan",
+    "ms": 2248,
+    "passed": false
+  },
+  {
+    "number": 38,
+    "model": "doubao-seed-2-1-pro-260915",
+    "tokens": 226,
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "role": "Plan",
+    "ms": 1382,
+    "passed": true
+  },
+  {
+    "number": 39,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "role": "Page",
+    "ms": 1435,
+    "passed": true
+  },
+  {
+    "number": 40,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2751,
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "role": "Change",
+    "ms": 1946,
+    "passed": true
+  },
+  {
+    "number": 41,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 1501,
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "role": "Page",
+    "ms": 1594,
+    "passed": true
+  },
+  {
+    "number": 42,
+    "model": "doubao-seed-2-1-lite-260915",
+    "tokens": 2751,
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "role": "Change",
+    "ms": 2298,
+    "passed": true
+  }
+]

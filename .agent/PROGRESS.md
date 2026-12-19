@@ -13,7 +13,7 @@
 - 当前里程碑：M5 三个剧本验收完成，原常规双击为 BLOCKED
 - 累计真实火山 API 调用次数：42 / 60
 - 当前活跃 Colab 会话：无
-- 最近一次 Commit：M5（见 git log）
+- 最近一次 Commit：晨报与用量核对（见 git log），M5 为 829c64d
 - M0 基线 77/77 通过。已核对 colab 主帮助和 8 个子命令，两个密钥均有配置。
 - M0 两档 HTTP 200，JSON 校验通过。status、sessions 均为空。Ruff、mypy 通过。
 - M1 生成 artifacts/vision 下 72 帧和 labels.json，五类单项及混合各 12 帧。反投影、真值 IoU、图像尺寸均通过。
@@ -39,3 +39,4 @@
 - M5 上滑第二次通过。三条完整轨迹 56 张图，离线核对 6/6 业务步骤、7/8 次动作命中。停止付费调用。
 - M5 迟到变化、遮挡补拍、归档帧核验、亮底板测试通过。弹窗历史记录保留，按 3/4 命中记 75 分。
 - M5 一键离线复验成功，Ruff、mypy、98/98 测试、覆盖率 96.50%，三条轨迹复算通过。两项 Colab 查询均无活跃会话，上游干净，台架端口无监听，工作区源码与差异密钥扫描零命中。
+- 收尾逐项核对 ACCEPTANCE.md。reports/overnight_summary.md、ark_usage.json 已生成。已检查 2954 个本地 artifacts 文件，密钥零命中。
