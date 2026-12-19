@@ -76,6 +76,7 @@ def main():
     with ZipFile("artifacts/input.zip", "w", ZIP_DEFLATED) as z:
         for path in [data / f"{i:03}.png" for i in range(72)] + [data / "labels.json"]:
             z.write(path)
+        z.write("src/weaver/vision/rings.py", "rings.py")
         for filename in ("vision_bench.py", "vision_compare.py"):
             z.write("scripts/" + filename, filename)
     run = Path("artifacts/remote.py")
