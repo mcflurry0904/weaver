@@ -47,6 +47,8 @@ class AlarmCircuitBreaker:
 
     async def recover(self, *, manual: bool = False, reset: bool = True) -> bool:
         async with self.lock:
+            if manual and self.state != CircuitState.CIRCUIT_OPEN:
+                return False
             if not manual and self.state != CircuitState.RECOVERING:
                 return self.state == CircuitState.CLOSED
             self.arb.freeze()
@@ -59,7 +61,7 @@ class AlarmCircuitBreaker:
             )
             # CRITICAL owns the same window as business work. No queued task may bypass the latch.
             async with self.arb.lock:
-                for i in range(1 if manual else self.cfg.max_reset_attempts):
+                for i in range(1 if manual else min(2, self.cfg.max_reset_attempts)):
                     if not manual:
                         await asyncio.sleep(self.cfg.backoff_ms * 2**i / 1000)
                     generation = self.generation

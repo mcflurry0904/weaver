@@ -134,3 +134,43 @@ async def test_stream_reconnect():
         assert [await anext(stream) for _ in range(3)] == ["connected", "disconnected", "connected"]
         assert (await anext(stream)).type == "hardware.alarm" and gw.stopped.is_set()
         await stream.aclose()
+
+
+async def test_partial_telemetry_does_not_preempt_charging(store):
+    slots = {k: SlotStateMachine(SlotSnapshot(slot_id=k)) for k in "ab"}
+    async with httpx.AsyncClient(trust_env=False) as http:
+        guard = PowerThermalGuard(
+            PowerConfig(max_concurrent_charging=1),
+            slots,
+            GatewayClient(WeaverConfig(), http),
+            store,
+        )
+        guard.ingest({"a": PowerReading(charging=True, battery_pct=79, fan_rpm=900)})
+        guard.ingest({"a": PowerReading(temp_c=40), "b": PowerReading(battery_pct=15)})
+        assert not guard.plan() and slots["a"].data.fan_rpm == 900
+        guard.ingest({"a": PowerReading(battery_pct=80)})
+        assert guard.plan() == [("a", False), ("b", True)]
+
+
+async def test_reset_ceiling_and_repeated_manual_release(store):
+    with pytest.raises(ValueError):
+        BreakerConfig(max_reset_attempts=3)
+    requests = []
+
+    def respond(req):
+        requests.append(req.method)
+        return httpx.Response(
+            200,
+            json={"trace_id": req.headers["x-loom-trace-id"], "state": "idle", "z_is_down": False},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        gw = GatewayClient(WeaverConfig(), http)
+        cb = AlarmCircuitBreaker(
+            BreakerConfig(max_reset_attempts=0), gw, RackArbiter(gw.rack), store
+        )
+        cb.freeze(Alarm("hardware.alarm", "fault", "stop"))
+        assert not await cb.recover()
+        assert await cb.recover(manual=True)
+        assert not await cb.recover(manual=True)
+        assert requests == ["POST", "GET"]

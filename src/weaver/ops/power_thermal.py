@@ -30,8 +30,10 @@ class PowerThermalGuard:
                 continue
             fsm = self.slots[key]
             s = fsm.data
-            s.charging = reading.charging
-            s.fan_rpm = reading.fan_rpm
+            if "charging" in reading.model_fields_set:
+                s.charging = reading.charging
+            if "fan_rpm" in reading.model_fields_set:
+                s.fan_rpm = reading.fan_rpm
             if reading.temp_c is not None:
                 s.temp_c = reading.temp_c
                 if s.temp_c >= self.cfg.temp_high_c:
@@ -48,9 +50,10 @@ class PowerThermalGuard:
     def plan(self) -> list[tuple[str, bool]]:
         eligible = [k for k in self.demand if not self.slots[k].data.hot]
 
-        def order(k: str) -> tuple[float, str]:
+        def order(k: str) -> tuple[bool, float, str]:
             pct = self.slots[k].data.battery_pct
-            return (101 if pct is None else pct, k)
+            # 已经启充的槽位保持名额，空位才按剩余电量补入。
+            return (not self.slots[k].data.charging, 101 if pct is None else pct, k)
 
         wanted = sorted(eligible, key=order)[: self.cfg.max_concurrent_charging]
         stops = [(k, False) for k, f in self.slots.items() if f.data.charging and k not in wanted]

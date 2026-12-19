@@ -129,6 +129,7 @@ class GatewayClient:
                         yield event
             except (WebSocketException, OSError, ValueError) as exc:
                 logging.getLogger(__name__).warning("WS %s lost: %s", self.rack, exc)
+            self.trip(Alarm("WS_LOST", "ws", "机柜事件连接中断"))
             yield "disconnected"
             await asyncio.sleep(delay_ms / 1000)
 

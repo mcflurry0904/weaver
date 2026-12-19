@@ -56,7 +56,7 @@ class PowerConfig(Contract):
 
 
 class BreakerConfig(Contract):
-    max_reset_attempts: int = Field(default=2, ge=0, le=10)
+    max_reset_attempts: int = Field(default=2, ge=0, le=2)
     backoff_ms: PositiveInt = 1000
     reconnect_ms: PositiveInt = 1000
 
