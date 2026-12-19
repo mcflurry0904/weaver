@@ -1,0 +1,18 @@
+gateway_url: http://127.0.0.1:8760
+rack_id: rack_01
+slot_id: phone_01
+policy: target_grid
+settle_ms: 120
+tap_dwell_ms: 1000
+# y_screen = 200 + (y_head - 32 - 200) * (460 - 8.2) / (460 - 146)
+beam_projection: [1.4388535, -133.813]
+# 由 1280x720、垂直视场角 55°、光心高度 460 mm 在屏幕面 (8.2 mm) 计算。
+references:
+  pixel: [[333.8674, 53.8674], [946.1326, 53.8674], [946.1326, 666.1326], [333.8674, 666.1326]]
+  physical_mm: [[0, 0], [400, 0], [400, 400], [0, 400]]
+bezel_mm: 2
+hand:
+  offset_mm: [0, -35, 110]
+  fov_deg: 60
+  plane_z_mm: 8.2
+  hover_dy_mm: 22

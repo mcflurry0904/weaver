@@ -1,0 +1,52 @@
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from weaver.config import WeaverConfig, load_config, resolve_weaver_config_path
+from weaver.models import ActionIntent, CalibrationPoints, Tap
+
+
+def test_paths(tmp_path, monkeypatch):
+    monkeypatch.delenv("WEAVER_CONFIG", raising=False)
+    assert load_config().settle_ms == 120
+    (tmp_path / "config").mkdir()
+    path = tmp_path / "config" / "weaver.yaml"
+    path.write_text("slot_id: custom")
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    assert resolve_weaver_config_path() == path
+    monkeypatch.setenv("WEAVER_CONFIG", str(path))
+    assert load_config().slot_id == "custom"
+    assert load_config(preset="virtual").hand.fov_deg == 60
+    with pytest.raises(ValueError):
+        resolve_weaver_config_path(path, "virtual")
+    with pytest.raises(ValueError):
+        resolve_weaver_config_path(preset="../unsafe")
+    with pytest.raises(FileNotFoundError):
+        resolve_weaver_config_path(preset="missing")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"settle_ms": -1},
+        {"miss_limit": 0},
+        {"park_mm": [401, 3]},
+        {"gateway_url": "bad"},
+        {"junk": 1},
+        {"references": {"pixel": [[1, 2]] * 4, "physical_mm": [[3, 4]] * 4}},
+    ],
+)
+def test_invalid(data):
+    with pytest.raises(ValidationError):
+        WeaverConfig.model_validate(data)
+
+
+def test_contracts():
+    adapter = TypeAdapter(ActionIntent)
+    tap = Tap(phone_id="a", pixel_xy=(2, 3))
+    assert adapter.validate_json(tap.model_dump_json()) == tap
+    with pytest.raises(ValidationError):
+        Tap(phone_id="a", pixel_xy=(float("nan"), 2))
+    with pytest.raises(ValidationError):
+        CalibrationPoints(pixel=[(1, 2)] * 3, physical_mm=[(0, 0)] * 4)

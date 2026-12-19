@@ -1,0 +1,89 @@
+import os
+import re
+from pathlib import Path
+from typing import Literal, Self
+from urllib.parse import urlsplit
+
+import numpy as np
+import yaml
+from pydantic import Field, PositiveFloat, PositiveInt, model_validator
+
+from .models import CalibrationPoints, Contract, Point
+
+
+class HandMount(Contract):
+    offset_mm: tuple[float, float, PositiveFloat]
+    fov_deg: float = Field(gt=0, lt=180)
+    plane_z_mm: float = Field(ge=0)
+    hover_dy_mm: float = 0
+
+
+class WeaverConfig(Contract):
+    gateway_url: str = "http://127.0.0.1:8760"
+    rack_id: str = Field(default="rack_01", pattern=r"^[\w-]+$")
+    slot_id: str = Field(default="phone_01", pattern=r"^[\w-]+$")
+    policy: Literal["target_grid", "feed_scroll"] = "target_grid"
+    settle_ms: int = Field(default=120, ge=0)
+    frame_timeout_s: PositiveFloat = 4
+    max_age_ms: PositiveInt = 650
+    poll_ms: PositiveInt = 35
+    busy_retries: int = Field(default=2, ge=0, le=10)
+    backoff_ms: PositiveInt = 150
+    sentry_hz: float = Field(default=2, ge=1, le=2)
+    beam_margin_mm: float = Field(default=20, ge=0)
+    beam_projection: tuple[PositiveFloat, float] = (1, 0)
+    diff_threshold: PositiveFloat = 5
+    hit_threshold: PositiveFloat = 2
+    tap_dwell_ms: PositiveInt = 450
+    miss_limit: PositiveInt = 2
+    center_limit_mm: PositiveFloat = 2
+    angle_limit_deg: PositiveFloat = 1.5
+    area_tolerance: float = Field(default=0.12, gt=0, lt=1)
+    aspect_tolerance: float = Field(default=0.10, gt=0, lt=1)
+    workspace_mm: tuple[PositiveFloat, PositiveFloat] = (400, 400)
+    park_mm: Point = (200, 385)
+    anchor_slots: tuple[str, ...] = Field(default=(), max_length=4)
+    references: CalibrationPoints | None = None
+    bezel_mm: float = Field(default=0, ge=0)
+    hand: HandMount | None = None
+    artifacts: Path = Path("artifacts")
+
+    @model_validator(mode="after")
+    def validate_geometry(self) -> Self:
+        url = urlsplit(self.gateway_url)
+        if url.scheme not in {"http", "https"} or not url.hostname or url.query or url.fragment:
+            raise ValueError("invalid gateway_url")
+        if self.hand and self.hand.offset_mm[2] <= self.hand.plane_z_mm:
+            raise ValueError("hand must be above the screen")
+        if any(
+            v < 0 or v > limit for v, limit in zip(self.park_mm, self.workspace_mm, strict=True)
+        ):
+            raise ValueError("park_mm outside workspace")
+        if self.references:
+            for corners in (self.references.pixel, self.references.physical_mm):
+                pts = np.array(corners)
+                edges = np.roll(pts, -1, axis=0) - pts
+                if np.any(
+                    np.linalg.det(np.stack([edges, np.roll(edges, -1, axis=0)], axis=1)) <= 0
+                ):
+                    raise ValueError("expected convex clockwise references")
+        return self
+
+
+def resolve_weaver_config_path(config: Path | None = None, preset: str | None = None) -> Path:
+    if config and preset:
+        raise ValueError("choose --config or --preset")
+    if preset and not re.fullmatch(r"[\w-]+", preset):
+        raise ValueError("invalid preset")
+    if config or (not preset and os.getenv("WEAVER_CONFIG")):
+        return (config or Path(os.environ["WEAVER_CONFIG"])).expanduser().resolve(strict=True)
+    relative = Path("config") / (f"presets/{preset}.yaml" if preset else "weaver.yaml")
+    for root in (Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parents[2]):
+        if (root / relative).is_file():
+            return root / relative
+    raise FileNotFoundError(relative)
+
+
+def load_config(config: Path | None = None, preset: str | None = None) -> WeaverConfig:
+    path = resolve_weaver_config_path(config, preset)
+    return WeaverConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))

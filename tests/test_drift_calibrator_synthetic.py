@@ -1,0 +1,127 @@
+import json
+
+import cv2
+import httpx
+import numpy as np
+import pytest
+
+from weaver.clients.gateway import GatewayClient
+from weaver.config import WeaverConfig, load_config
+from weaver.models import CalibrationPoints, CameraFrame
+from weaver.vision.calibrator import DriftCalibrator, UnsafeCalibration, expand
+from weaver.vision.geometry import project, rectangle
+
+
+def rotated(slot, dx=6, dy=-4, yaw=5):
+    old = np.asarray(slot.calibration_points.physical_mm)
+    theta = np.deg2rad(yaw)
+    c, s = np.cos(theta), np.sin(theta)
+    return (old - old.mean(axis=0)) @ np.array([[c, s], [-s, c]]) + old.mean(axis=0) + [dx, dy]
+
+
+def table(*screens, y=380):
+    im = np.zeros((1200, 1200, 3), np.uint8)
+    for points in screens:
+        cv2.fillConvexPoly(im, np.rint(points * 3).astype(np.int32), (255, 255, 255))
+    return CameraFrame(im, 1, 1, (20, y), False)
+
+
+def config(**kw):
+    return WeaverConfig(
+        references=CalibrationPoints(
+            pixel=rectangle((1200, 1200)), physical_mm=rectangle((400, 400))
+        ),
+        **kw,
+    )
+
+
+async def test_recover_and_patch(slot):
+    truth = rotated(slot)
+    cfg = config()
+    cal = DriftCalibrator(cfg)
+    result = cal.measure(table(truth), slot)
+    error = np.linalg.norm(np.array(result.calibration.physical_mm) - truth, axis=1)
+    print(
+        f"max corner error {max(error):.4f} mm; yaw error {abs(result.yaw_delta_deg - 5):.4f} deg"
+    )
+    assert result.drifted and max(error) < 1 and abs(result.yaw_delta_deg - 5) < 0.5
+
+    def handle(req):
+        assert req.method == "PATCH" and req.url.path == "/api/v1/racks/rack_01/slots/phone_01"
+        body = json.loads(req.content)
+        assert body == {"calibration_points": result.calibration.model_dump(mode="json")}
+        assert body["calibration_points"]["pixel"] == [[0, 0], [1080, 0], [1080, 2400], [0, 2400]]
+        return httpx.Response(200, json={"trace_id": "t", "slot": slot.model_dump() | body})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        updated = await cal.apply(GatewayClient(cfg, http), "t", slot, result)
+        assert not cal.measure(table(truth), updated).drifted
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_bootstrap(slot, count):
+    slots = []
+    for i in range(count):
+        points = np.asarray(slot.calibration_points.physical_mm) + [i * 90, 0]
+        slots.append(
+            slot.model_copy(
+                update={
+                    "slot_id": str(i),
+                    "calibration_points": CalibrationPoints(
+                        pixel=slot.calibration_points.pixel, physical_mm=points.tolist()
+                    ),
+                }
+            )
+        )
+    cal = DriftCalibrator(WeaverConfig(anchor_slots=("0",)))
+    frame = table(*(np.asarray(s.calibration_points.physical_mm) for s in slots))
+    h = cal.initialize(frame, slots)
+    assert np.allclose(project(h, rectangle((1200, 1200))), rectangle((400, 400)), atol=0.001)
+    assert cal.initialize(table(rotated(slot)), slots) is h
+    assert cal.measure(table(rotated(slot)), slot).drifted
+
+
+def test_virtual_geometry(slot):
+    cal = DriftCalibrator(load_config(preset="virtual"))
+    q = project(np.linalg.inv(cal.img_to_mm), expand(rotated(slot), -2))
+    im = np.full((720, 1280, 3), 193, np.uint8)
+    for x in range(0, 1280, 15):
+        cv2.line(im, (x, 0), (x, 719), (236, 236, 236))
+    cv2.polylines(im, [np.rint(q).astype(np.int32)], True, (40, 40, 40), 8)
+    cv2.fillConvexPoly(im, np.rint(q).astype(np.int32), (255, 255, 255))
+    result = cal.measure(CameraFrame(im, 2, 3, (200, 385), False), slot)
+    assert np.max(np.linalg.norm(result.calibration.physical_mm - rotated(slot), axis=1)) < 1
+    assert abs(result.yaw_delta_deg - 5) < 0.5
+
+
+def test_triggers(slot):
+    cal = DriftCalibrator(config())
+    frame = table(np.asarray(slot.calibration_points.physical_mm))
+    assert cal.measure(table(rotated(slot, 0, 0, 2)), slot).drifted
+    assert cal.measure(table(rotated(slot, 3, 0, 0)), slot).drifted
+    assert not cal.record_tap(slot.slot_id, False)
+    assert not cal.record_tap("other", False)
+    assert cal.record_tap(slot.slot_id, False)
+    assert cal.measure(frame, slot).drifted
+    assert not cal.record_tap(slot.slot_id, True)
+    assert not cal.measure(frame, slot).drifted
+
+
+def test_reject(slot):
+    cal = DriftCalibrator(config())
+    q = rotated(slot)
+    bad = q.copy()
+    bad[2] += [35, 0]
+    for points in [q + [0, -20], q * 1.3, q * [1.11, 0.91], bad, q[::-1], q + [60, 0], q * 0]:
+        with pytest.raises(UnsafeCalibration):
+            cal.validate(slot, points)
+    cut = table(q)
+    cut.image[180:250, :] = 0
+    hidden = table(q)
+    hidden.image[150:340, 130:220] = 0
+    for frame in [hidden, cut, table(q, y=100), table(bad), table()]:
+        with pytest.raises(UnsafeCalibration):
+            cal.measure(frame, slot)
+    for frame in [table(q, y=100), table()]:
+        with pytest.raises(UnsafeCalibration):
+            DriftCalibrator(WeaverConfig()).initialize(frame, [slot])

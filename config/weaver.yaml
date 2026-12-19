@@ -1,0 +1,23 @@
+gateway_url: http://127.0.0.1:8760
+rack_id: rack_01
+slot_id: phone_01
+policy: target_grid
+settle_ms: 120
+frame_timeout_s: 4
+max_age_ms: 650
+poll_ms: 35
+busy_retries: 2
+backoff_ms: 150
+sentry_hz: 2
+beam_margin_mm: 20
+diff_threshold: 5
+hit_threshold: 2
+miss_limit: 2
+center_limit_mm: 2
+angle_limit_deg: 1.5
+area_tolerance: 0.12
+aspect_tolerance: 0.10
+workspace_mm: [400, 400]
+park_mm: [200, 385]
+# 没有 references 时，使用启动时标定正确、俯视可见的参考槽位。
+anchor_slots: [phone_01, phone_02]

@@ -1,0 +1,321 @@
+import asyncio
+import json
+import math
+import sys
+
+import cv2
+import httpx
+import numpy as np
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from test_analyzer_and_policies import feed, grid
+from test_drift_calibrator_synthetic import config, rotated, table
+
+from weaver.cli import execute, main
+from weaver.clients.camera import CameraClient, now_ms
+from weaver.clients.gateway import Alarm, Busy, GatewayClient
+from weaver.config import load_config
+from weaver.loop.runner import SeeDecideActRunner
+from weaver.models import CameraFrame, Slot
+from weaver.vision.analyzer import hand_projection
+from weaver.vision.calibrator import UnsafeCalibration
+from weaver.vision.geometry import homography, project, rectangle
+
+
+class Rack:
+    def __init__(self, slot):
+        self.slot = slot
+        self.truth = np.array(slot.calibration_points.physical_mm)
+        self.gantry = (200, 385)
+        self.down = False
+        self.calls = []
+        self.traces = []
+        self.patches = []
+        self.frame_id = 0
+        self.center = (180, 400)
+        self.hit = False
+        self.inject = False
+        self.drop = False
+        self.alarm = None
+        self.busy = 0
+        self.verify_busy = False
+        self.occlude = False
+        self.offset = 0
+        self.last_move = 0
+        self.settled = []
+        self.stale = False
+
+    async def events(self, req):
+        self.ws = web.WebSocketResponse()
+        await self.ws.prepare(req)
+        async for _ in self.ws:
+            pass
+        return self.ws
+
+    async def rest(self, req):
+        trace = req.headers["X-Loom-Trace-Id"]
+        self.traces.append(trace)
+        path = req.match_info["path"]
+
+        def ok(**data):
+            return web.json_response(dict(trace_id=trace, **data))
+
+        def error(code):
+            return web.json_response(
+                {"error": dict(code=code, trace_id=trace, message="stop", details={})}, status=409
+            )
+
+        if path == "status":
+            return ok(
+                rack_id="rack_01",
+                driver="mock",
+                state="idle",
+                gantry_mm=self.gantry,
+                z_is_down=False,
+                last_alarm=None,
+                active_trace_id=None,
+            )
+        if path == "slots":
+            return ok(slots=[self.slot.model_dump()])
+        if path == "cameras":
+            size = (960, 540) if self.cfg.hand else (360, 800)
+            return ok(
+                cameras=[
+                    dict(
+                        cam_id=name,
+                        role=role,
+                        resolution=res,
+                        snapshot_url=self.cfg.gateway_url + f"/api/cameras/{name}/snapshot.jpg",
+                        mjpeg_url="unused",
+                    )
+                    for name, role, res in [
+                        ("hand", "eye_in_hand", size),
+                        ("sentry", "overhead_sentry", (1200, 1200)),
+                    ]
+                ]
+            )
+        body = await req.json()
+        if path == "slots/phone_01":
+            assert req.method == "PATCH"
+            self.patches.append(body)
+            self.slot = Slot.model_validate(self.slot.model_dump() | body)
+            return ok(slot=self.slot.model_dump())
+        assert path == "actions"
+        intent = body["intent"]
+        self.calls.append(intent)
+        if self.alarm == "ws":
+            await self.ws.send_json(
+                dict(
+                    type="hardware.alarm",
+                    payload={"reason": "stop"},
+                    rack_id="rack_01",
+                    ts_ms=now_ms(),
+                    event_id="evt_1",
+                    trace_id="emergency",
+                )
+            )
+            await asyncio.sleep(0.25)
+            return error("RACK_ALARMED")
+        if self.alarm == "rest":
+            return error("RACK_ALARMED")
+        if intent["type"] == "move":
+            if self.verify_busy and self.hit:
+                self.verify_busy = False
+                return error("RACK_BUSY")
+            self.last_move = now_ms()
+            self.gantry = intent["target_mm"]
+            self.stale = True
+        elif intent["type"] == "swipe":
+            self.offset += 240
+        else:
+            if self.busy:
+                self.busy -= 1
+                self.center = (156, 419)
+                return error("RACK_BUSY")
+            if self.inject:
+                self.truth = rotated(self.slot)
+                self.inject = False
+            mapping = self.slot.calibration_points
+            self.gantry = project(
+                homography(mapping.pixel, mapping.physical_mm), [intent["pixel_xy"]]
+            )[0].tolist()
+            actual = project(homography(self.truth, rectangle((360, 800))), [self.gantry])[0]
+            self.hit = not self.drop and math.dist(actual, self.center) < 18
+            if self.cfg.hand:
+                self.down = True
+                await asyncio.sleep(0.45)
+                self.down = False
+                self.hit = False
+        return ok(
+            status="completed",
+            dry_run=False,
+            execution=dict(z_is_down=False, final_gantry_mm=self.gantry),
+        )
+
+    async def snapshot(self, req):
+        self.frame_id += 1
+        ts = now_ms()
+        if req.match_info["name"] == "sentry":
+            image = table(self.truth).image
+            if self.occlude:
+                image[100:180] = 0
+        else:
+            if self.stale:
+                ts = self.last_move
+                self.stale = False
+            elif not self.down:
+                self.settled.append(ts - self.last_move)
+            image = feed(self.offset) if self.cfg.policy == "feed_scroll" else grid(self.center)
+            if self.hit:
+                cv2.circle(image, self.center, 10, (38, 38, 220), -1)
+            if self.cfg.hand:
+                f = CameraFrame(np.zeros((540, 960, 3), np.uint8), 1, ts, self.gantry, self.down)
+                corners = hand_projection(f, self.slot, self.cfg.hand)
+                image = cv2.warpPerspective(
+                    image, homography(rectangle((360, 800)), corners), (960, 540)
+                )
+        x, y = self.gantry
+        return web.Response(
+            body=cv2.imencode(".jpg", image)[1].tobytes(),
+            content_type="image/jpeg",
+            headers={
+                "X-Loom-Frame-Id": str(self.frame_id),
+                "X-Loom-Timestamp-Ms": str(ts),
+                "X-Loom-Gantry-Pos": f"{x},{y},{int(self.down)}",
+            },
+        )
+
+    @property
+    def taps(self):
+        return [c["pixel_xy"] for c in self.calls if c["type"] == "tap"]
+
+    def logs(self):
+        return [
+            json.loads(line)
+            for path in self.cfg.artifacts.glob("*/events.jsonl")
+            for line in path.read_text().splitlines()
+        ]
+
+
+@pytest.fixture
+async def rack(slot, tmp_path):
+    rack = Rack(slot)
+    app = web.Application()
+    app.router.add_get("/ws/v1/racks/rack_01/events", rack.events)
+    app.router.add_route("*", "/api/v1/racks/rack_01/{path:.*}", rack.rest)
+    app.router.add_get("/api/cameras/{name}/snapshot.jpg", rack.snapshot)
+    async with TestServer(app) as server, httpx.AsyncClient(trust_env=False) as http:
+        rack.cfg = config(
+            gateway_url=str(server.make_url("/")).rstrip("/"),
+            artifacts=tmp_path,
+            settle_ms=5,
+            backoff_ms=1,
+            poll_ms=4,
+            max_age_ms=3000,
+        )
+        rack.runner = SeeDecideActRunner(
+            rack.cfg, GatewayClient(rack.cfg, http), CameraClient(rack.cfg, http)
+        )
+        yield rack
+
+
+async def test_loop_drift(rack):
+    assert await rack.runner.run_once()
+    rack.hit = False
+    rack.inject = True
+    assert await rack.runner.run_once()
+    assert len(rack.taps) == 3 and len(rack.patches) == 1
+    assert np.max(np.linalg.norm(rack.slot.calibration_points.physical_mm - rack.truth, axis=1)) < 1
+    assert min(rack.settled) >= rack.cfg.settle_ms
+    assert len(set(rack.traces)) == 2
+    events = [e["event"] for e in rack.logs()]
+    assert "CALIBRATION_DRIFT" in events and "retry_after_calibration" in events
+    assert len(list(rack.cfg.artifacts.glob("*/*.png"))) >= 8
+
+
+async def test_repeated_misses_bounded(rack):
+    rack.drop = True
+    assert not await rack.runner.run(4)
+    assert len(rack.taps) == 3 and len(rack.patches) == 1
+    assert "recovery_failed" in [e["event"] for e in rack.logs()]
+
+
+async def test_busy_reobserves_and_never_duplicates(rack):
+    rack.busy = 1
+    rack.verify_busy = True
+    assert await rack.runner.run_once()
+    assert len(rack.taps) == 2
+    assert math.dist(*rack.taps) > 60
+    assert len([e for e in rack.logs() if e["event"] == "backoff"]) == 2
+
+
+async def test_busy_limit(rack):
+    rack.busy = 9
+    with pytest.raises(Busy):
+        await rack.runner.run_once()
+    assert len(rack.taps) == 3
+
+
+@pytest.mark.parametrize("mode", ["ws", "rest"])
+async def test_alarm(rack, mode):
+    rack.alarm = mode
+    with pytest.raises(Alarm):
+        await rack.runner.run()
+    assert len(rack.calls) == 1
+    event = rack.logs()[-1]
+    assert event["event"] == "alarm"
+    assert event["alarm_trace_id"] == ("emergency" if mode == "ws" else rack.traces[0])
+    with pytest.raises(Alarm):
+        await rack.runner.run_once()
+    assert len(rack.calls) == 1
+
+
+async def test_bad_survey_never_patches(rack):
+    rack.occlude = True
+    with pytest.raises(UnsafeCalibration):
+        await rack.runner.run(1, recalibrate=True)
+    assert not rack.patches and not rack.taps
+
+
+async def test_expired_before_submission(rack, monkeypatch):
+    original = rack.runner._fresh
+    seen = 0
+
+    def fresh(ts):
+        nonlocal seen
+        seen += 1
+        if seen == 2:
+            rack.center = (160, 430)
+            ts -= rack.cfg.max_age_ms + 1
+        return original(ts)
+
+    monkeypatch.setattr(rack.runner, "_fresh", fresh)
+    assert await rack.runner.run_once()
+    assert len(rack.taps) == 1 and math.dist(rack.taps[0], (480, 1290)) < 6
+    assert any(e["event"] == "backoff" for e in rack.logs())
+
+
+async def test_transient_only(rack):
+    rack.cfg.hand = load_config(preset="virtual").hand
+    assert await rack.runner.run_once()
+    assert any(e.get("contact") for e in rack.logs())
+
+
+async def test_commands_and_feed(rack):
+    assert await execute("inspect", rack.cfg, None)
+    assert not rack.calls
+    assert await execute("recalibrate", rack.cfg, None)
+    assert len(rack.patches) == 1 and not rack.taps
+    rack.cfg.policy = "feed_scroll"
+    assert await execute("run", rack.cfg, 1)
+    assert rack.offset == 240
+
+
+def test_cli(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["weaver", "validate-config", "--preset", "virtual"])
+    main()
+    assert "rack_01" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["weaver", "run", "--count", "0"])
+    with pytest.raises(SystemExit):
+        main()
