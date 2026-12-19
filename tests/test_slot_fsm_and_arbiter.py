@@ -74,3 +74,41 @@ async def test_lock_shared_and_cancel_safe():
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.01), a.window():
             pytest.fail("empty")
+
+
+def test_repeated_failure_stays_local_until_calibrated():
+    with pytest.raises(ValueError):
+        SlotStateMachine(SlotSnapshot(slot_id="bad"), 0)
+    a, b = [SlotStateMachine(SlotSnapshot(slot_id=k)) for k in "ab"]
+    for i in range(3):
+        a.finish(False, i)
+        b.finish(True, i)
+    assert a.blocked and b.data.completed == 3 and not b.blocked
+    a.finish(False, 4, calibration=True)
+    a.thermal(True, 5)
+    a.thermal(False, 6)
+    assert a.data.state == SlotState.FAULTED
+    a.finish(True, 7, calibration=True)
+    assert a.data.state == SlotState.IDLE
+
+
+async def test_cross_entry_priority_and_cancel():
+    owners = [RackArbiter("same") for _ in range(4)]
+    seen = []
+
+    async def take(arb):
+        async with arb.window() as item:
+            seen.append(item.slot_id)
+
+    async with owners[0].lock:
+        jobs = []
+        for i, priority in enumerate(
+            [Priority.NORMAL, Priority.HIGH, Priority.CRITICAL, Priority.HIGH]
+        ):
+            owners[i].submit(Work(str(i), priority))
+            jobs.append(asyncio.create_task(take(owners[i])))
+            await asyncio.sleep(0)
+        jobs[1].cancel()
+    await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 1)
+    assert seen == ["2", "3", "0"]
+    assert not owners[0].gate.waiters

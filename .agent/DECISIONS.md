@@ -46,3 +46,6 @@
 
 ## M6
 - 基线已声明三项依赖，已有 WAL 持久化和电源 404/405/501 降级。网关 GET power、PATCH power/{slot}、POST reset、WS power.telemetry 的 payload.slots 与 hardware.alarm 已只读核对。模拟器支持 matrix_8 和 mock_mode_change。工作区启动器读取 WEAVER_API_PORT、LOOM_GATEWAY_URL，不加载平级 .env。
+
+## M7
+- 同柜各入口在取得锁后重新比较优先级，按等待顺序处理同级任务，不打断已经下发的动作。独立记录单槽故障，人工重标定失败仍保持隔离。

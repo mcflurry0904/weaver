@@ -3,7 +3,7 @@
 状态标记：`[ ]` 未开始 | `[~]` 进行中 | `[x]` 已完成 | `[!]` BLOCKED
 
 - [x] M6：上游只读核对、依赖与配置扩展、SQLite 持久化 + 单测
-- [ ] M7：多槽位独立 FSM 与 RackArbiter 仲裁器 + 单测
+- [x] M7：多槽位独立 FSM 与 RackArbiter 仲裁器 + 单测
 - [ ] M8：AntiMutexScheduler 抗互斥调度器 + 统计单测
 - [ ] M9：PowerThermalGuard 能源温控 + AlarmCircuitBreaker 熔断 + 单测
 - [ ] M10：MultiSlotOrchestrator + `:8790` FastAPI + 零构建单页 Web 控制台 + `weaver serve` + 单测
@@ -12,7 +12,9 @@
 ## 当前状态快照
 - 基线提交：c2f32e2（98 tests passed）
 - 本轮外部 API / Colab 预算：0（纯本地离线开发与验证）
-- 当前里程碑：M6 完成
+- 当前里程碑：M7 完成
 - M6 完成上游只读核对。四个 Git 工作区干净，loom-workspace 无 Git，已在本仓库记录文件摘要。
 - M6 配置覆盖与按机柜、槽位查询审计已补齐，开始全量验证。
 - M6 支持工作区端口覆盖和按机柜隔离 SQLite 审计。Ruff、mypy 通过，pytest 100 项通过。
+- M7 同柜等待排序与单槽故障锁定已接入。
+- M7 隔离单槽连续故障并跨入口按优先级仲裁。Ruff、mypy 通过，pytest 102 项通过。

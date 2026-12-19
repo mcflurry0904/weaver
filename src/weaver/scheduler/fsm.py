@@ -5,6 +5,8 @@ class SlotStateMachine:
     """Keep independent inhibits so cooling never resumes a paused or faulted slot."""
 
     def __init__(self, snapshot: SlotSnapshot, limit: int = 3):
+        if limit < 1:
+            raise ValueError("失败上限应为正数")
         self.data = snapshot
         self.limit = limit
         self.active = False
@@ -57,8 +59,14 @@ class SlotStateMachine:
         if calibration:
             s.drift = not success
             s.calibration_failures = 0 if success else s.calibration_failures + 1
-            s.faulted = s.calibration_failures >= self.limit
+            if success:
+                s.faulted = False
+                s.cooldown_until_ms = 0
+            elif s.calibration_failures >= self.limit:
+                s.faulted = True
         elif success:
             s.completed += 1
         s.failures = 0 if success else s.failures + 1
+        if not calibration and s.failures >= self.limit:
+            s.faulted = True
         self.refresh(now)
