@@ -38,3 +38,8 @@
 - M11 上一轮离线回归脚本与新增自动打开测试均通过，111 项全绿。五个平级目录均与 M6 对照一致，四个端口无残留。
 - M11 晨报和三份 JSON 已逐项核对。最终离线复验通过，111/111，总行覆盖率 96.32%，Chrome 桌面和手机宽度操作通过。
 - M11 完成八槽联调、离线复验和一键打开控制台。Ruff、mypy 通过，pytest 111 项通过。8 槽 11 轮均命中，单槽回归全绿。
+
+## 收尾核对
+- 六项全部通过，无 BLOCKED 项。分阶段提交为 53354df、d3e5f32、059c306、126a8a4、a796bdd、66b3d12。
+- 实测和一键命令见 reports/multislot_summary.md。测试结束后无本轮服务留在后台。
+- 真实火山请求新增 0，Colab 操作 0。对照通过的上游目录为 loom-gateway、virtual-loom-3d、loom-motion、loom-eval、loom-workspace。
