@@ -97,6 +97,8 @@ class MultiSlotOrchestrator:
             paused=self.breaker.paused,
             breaker=self.breaker.state,
             active=self.scheduler.active,
+            slot_policies={k: self.cfg.scheduler.policies.get(k, self.cfg.policy) for k in self.slots},
+            charging_limit=self.cfg.power_thermal.max_concurrent_charging,
             ready=self.ready,
             running_slot=self.current.slot_id if self.current else None,
             expired_count=self.scheduler.expired_count,

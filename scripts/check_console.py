@@ -87,7 +87,7 @@ def check_browser(folder, url):
 
         def wait(condition):
             for _ in range(120):
-                if js(condition):
+                if js(f"Boolean({condition})"):
                     return
                 time.sleep(0.05)
             raise TimeoutError(condition)
@@ -98,17 +98,30 @@ def check_browser(folder, url):
 
         call("Page.navigate", url=url)
         wait("document.querySelectorAll('.slot').length===8")
-        js("window.confirm=()=>true")
-        click("#breaker", "rack.breaker==='CLOSED'")
+        click("#breaker", "$('confirmReset').open")
+        click("#cancelReset", "!$('confirmReset').open && rack.breaker==='CIRCUIT_OPEN'")
+        click("#breaker", "$('confirmReset').open")
+        click("#doReset", "rack.breaker==='CLOSED'")
+        click("#auto", "$('auto').getAttribute('aria-checked')==='false'")
+        click("[data-filter=issue]", "document.querySelectorAll('.slot:not([hidden])').length===1")
+        click("[data-filter=all]", "document.querySelectorAll('.slot:not([hidden])').length===8")
         click("#pauseRack", "rack.paused")
         click("#pauseRack", "!rack.paused")
         click(".slot:nth-child(2)", "selected==='phone_02'")
         click("#pauseSlot", "chosen().paused && $('submit').disabled")
         click("#pauseSlot", "!chosen().paused")
+        wait("$('policy').options[0].textContent.includes('卡片上滑')")
+        js("$('policy').value='target_grid';$('policy').dispatchEvent(new Event('change'))")
+        wait("!$('hint').hidden && $('hint').textContent.includes('不会切换')")
+        js("$('policy').value='run_once';$('policy').dispatchEvent(new Event('change'))")
+        wait("$('hint').hidden")
         click("#submit", "rack.queue_length===1")
         click("#latest", "$('detail').textContent.includes('snapshot')")
+        click("#closeTrace", "!$('drawer').open")
         click("#refreshImage", "!$('large').hidden && $('overlay').naturalWidth===200")
-        for width, height in [(1440, 930), (390, 844)]:
+        wait("$('notice').hidden")
+        click("#auto", "$('auto').getAttribute('aria-checked')==='true'")
+        for width, height in [(1440, 930), (1080, 800), (768, 1024), (320, 720), (390, 844)]:
             call(
                 "Emulation.setDeviceMetricsOverride",
                 width=width,
@@ -116,12 +129,32 @@ def check_browser(folder, url):
                 deviceScaleFactor=1,
                 mobile=False,
             )
+            time.sleep(0.25)
             if not js("document.documentElement.scrollWidth<=innerWidth"):
                 raise ValueError(f"{width} 像素下页面超宽")
             js("scrollTo(0,0)")
             png = call("Page.captureScreenshot", format="png")
             Path(f"artifacts/console-{width}.png").write_bytes(base64.b64decode(png["data"]))
-        print("八槽控制台通过，机柜启停、槽位启停、解除熔断、注入、轨迹、PNG、桌面和手机布局均可用")
+        click("#auto", "$('auto').getAttribute('aria-checked')==='false'")
+        click(".menu a:nth-child(2)", "view==='tasks' && $('queue').textContent.includes('phone_02')")
+        click("#queue button", "$('drawer').open && $('detail').textContent.includes('queued')")
+        click("#closeTrace", "!$('drawer').open")
+        click(".menu a:nth-child(3)", "view==='traces' && $('history').querySelector('tbody')")
+        click("#next", "page===2")
+        click("#prev", "page===1")
+        js("$('bySlot').value='phone_02';$('bySlot').dispatchEvent(new Event('change'))")
+        wait("traces.length>0 && traces.every(t=>t.slot_id==='phone_02')")
+        js("$('search').value='已排队';$('search').dispatchEvent(new Event('input'))")
+        wait("$('history').querySelectorAll('tbody tr').length===1")
+        click("#history button", "$('drawer').open && $('detail').textContent.includes('queued')")
+        click("#closeTrace", "!$('drawer').open")
+        click(".menu a:first-child", "view==='overview' && $('recent').querySelector('tbody')")
+        js("window.realFetch=window.fetch;window.fetch=()=>Promise.reject(new Error('offline'))")
+        click("#reload", "!online && $('pauseRack').disabled && $('submit').disabled")
+        js("window.fetch=window.realFetch")
+        click("#reload", "online && !$('pauseRack').disabled && !$('submit').disabled")
+        wait("performance.getEntriesByType('resource').every(r=>r.name.startsWith(location.origin+'/'))")
+        print("八槽控制台通过，含启停、熔断确认、策略提示、队列、轨迹、叠图、断线恢复及五种宽度")
 
 
 def main():
@@ -134,6 +167,7 @@ def main():
         cfg = WeaverConfig(
             artifacts=folder,
             storage={"path": folder / "state.db"},
+            scheduler={"policies": {f"phone_{n:02}": "feed_scroll" for n in (2, 4, 6, 8)}},
             gateway_url="http://127.0.0.1:1",
         )
         sock.bind(("127.0.0.1", 0))

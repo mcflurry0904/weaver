@@ -42,7 +42,11 @@ async def admin(tmp_path):
 async def test_controls(admin, monkeypatch):
     c, rt = admin
     assert (await c.get("/health")).json()["healthy"]
-    assert (await c.get("/api/v1/racks")).json() == [(await c.get(BASE)).json()]
+    rt.cfg.scheduler.policies.update(phone_01="feed_scroll", phone_99="target_grid")
+    rack = (await c.get(BASE)).json()
+    assert (await c.get("/api/v1/racks")).json() == [rack]
+    assert rack["slot_policies"] == {"phone_01": "feed_scroll"}
+    assert rack["charging_limit"] == 2
     assert (await c.get(BASE + "/slots")).json() == [(await c.get(SINGLE)).json()]
     for url in [
         BASE + "2",
@@ -58,7 +62,8 @@ async def test_controls(admin, monkeypatch):
     assert (await c.post(SINGLE + "/tasks", json={"kind": "inject"})).status_code == 422
     trace = (await c.post(SINGLE + "/tasks", json={"kind": "recalibrate"})).json()["trace_id"]
     assert rt.arb.queue[0][2].trace == trace
-    assert (await c.get("/api/v1/traces")).json()[0]["trace_id"] == trace
+    first = (await c.get("/api/v1/traces")).json()[0]
+    assert first["trace_id"] == trace and first["latest_event"] == "queued"
     assert (await c.get("/api/v1/traces/" + trace)).json()["events"][0]["event"] == "queued"
     url = BASE + "/reset-breaker"
     assert (await c.post(url)).status_code == 409
@@ -217,6 +222,12 @@ async def test_console_scope_and_queue(admin):
         "注入任务",
         "解除熔断",
         "刷新叠图",
+        "任务队列",
+        "运行轨迹",
+        "默认策略",
+        "确认复位并解除",
+        "Ant Design",
+        "--ant-color-primary",
         "/api/v1/traces",
         "latest-overlay.png",
         "fetch(",

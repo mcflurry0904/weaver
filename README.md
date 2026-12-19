@@ -21,6 +21,8 @@ weaver validate-config --preset virtual
 
 ## 打开多槽控制台
 
+如果同级目录已经配置好本机 `loom-workspace`，在 Weaver 根目录执行 `..\loom-workspace\loom.ps1 up -Web` 即可启动虚拟台面、渲染器、网关和控制台。已启动时用 `..\loom-workspace\loom.ps1 status -Web`，关闭整套服务用 `..\loom-workspace\loom.ps1 down`。
+
 已准备好本机虚拟网关、八槽台面和渲染页面时，在仓库根目录运行这一行。
 
 ```powershell
@@ -29,7 +31,13 @@ weaver validate-config --preset virtual
 
 浏览器会在服务开始监听后打开 [本机控制台](http://127.0.0.1:8790/)。这条命令只启动 Weaver。它会自动连接网关并开始调度，按 Ctrl+C 退出。使用前请确认 `LOOM_GATEWAY_URL` 指向预期机柜。管理端口按 `serve --port`、`WEAVER_API_PORT`、YAML 的顺序取值。去掉 `--open` 可继续使用原来的无界面启动方式。
 
-首页由 FastAPI 直接返回一个 HTML 文件，内含原生 CSS 和 JS，不需要 Node、构建工具或 CDN。可查看队列、电量、温度和最近轨迹，暂停或恢复整柜及单槽，下发一次任务，刷新叠图，确认现场安全后解除熔断。管理面无登录认证，只在可信本机使用。
+首页由 FastAPI 直接返回一个 HTML 文件，采用 Ant Design 6 的主题变量、基础样式和图标，交互用原生 HTML 和 JS 实现。无需 React、Node、构建工具或 CDN。[第三方许可](src/weaver/api/ANT_DESIGN_LICENSE.txt)随服务一起发布。管理面无登录认证，只在可信本机使用。
+
+- **机柜监控**可筛选活跃或异常槽位，查看电量、温度、默认策略和叠图。选择“默认策略”会使用该槽的配置。手动指定其他策略不会切换手机画面。机柜熔断时，请确认现场安全后再操作复位。
+- **任务队列**显示正在执行的槽位、按优先级排序的前 20 项等待任务，以及过期后重新观察的累计次数。
+- **运行轨迹**支持按槽查询，在最近 100 条记录中搜索轨迹 ID 或事件名。打开详情后可展开事件，查看参数和快照。
+
+[桌面预览](reports/console_ant_desktop.png) · [手机预览](reports/console_ant_mobile.png)。截图来自独立模拟服务，桌面叠图取自此前的虚拟八槽联调。
 
 本机已安装开发依赖和 Chrome 时，可用以下命令离线验证调度、管理 API 和浏览器交互。该脚本使用临时模拟服务，结束后不保留监听端口。
 
@@ -37,7 +45,7 @@ weaver validate-config --preset virtual
 .\scripts\verify_multislot.ps1
 ```
 
-查看[本轮报告](reports/multislot_summary.md)和[控制台截图](reports/multislot_console.png)。
+查看[此前的多槽验收报告](reports/multislot_summary.md)。
 
 ## Phase 2 多槽服务
 

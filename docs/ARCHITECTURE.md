@@ -24,7 +24,7 @@ hardware.alarm 携带 source、reason、estop_triggered。action.rejected 携带
 
 SQLite WAL 的 racks、slots 保存最新快照，events 按 trace_id 索引调度、网关事件、运动、视觉、充电和复位记录。视觉事件从每轮 JSONL 汇入，原时间戳保留。纠偏 dispatch 的 parent_trace_id 和 retry.queued 的 retry_trace_id 串联多轮操作。队列仅在内存中存在，重启不重放历史动作。
 
-管理面和控制台共用同一 FastAPI 进程。`GET /` 返回随包发布的 `api/console.html`，页面只请求同源接口，不保存动作坐标。服务设置内容安全策略并拒绝跨源浏览器写入。查询轨迹和图片先限定当前机柜，再查 SQLite 登记和文件路径。这些检查无法替代身份认证，默认只监听回环地址。
+管理面和控制台共用同一 FastAPI 进程。`GET /` 返回随包发布的 `api/console.html`，页面只请求同源接口，不保存动作坐标。Ant Design 6 的样式变量和所用图标内嵌在单页中，原生控件负责交互。机柜状态返回 `slot_policies` 和 `charging_limit`，界面用它们标注默认策略与同柜充电上限。轨迹列表的 `latest_event` 来自同一机柜和筛选范围内入库序号最大的事件，避免迟到的事件时间戳干扰排序。服务设置内容安全策略并拒绝跨源浏览器写入。查询轨迹和图片先限定当前机柜，再查 SQLite 登记和文件路径。这些检查无法替代身份认证，默认只监听回环地址。
 
 `weaver serve --open` 在绑定成功后按实际监听地址打开浏览器。显式 `--port` 覆盖 `WEAVER_API_PORT`，环境变量覆盖 YAML。`LOOM_GATEWAY_URL` 可覆盖上游网关地址。独立 3D 验收脚本仅在本次会话内指定回环地址和固定端口，若发现端口占用就退出。
 

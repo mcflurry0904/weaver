@@ -87,10 +87,15 @@ class StateStore:
         self, limit: int = 50, *, rack: str | None = None, slot: str | None = None
     ) -> list[dict[str, Any]]:
         rows = await self.db.execute_fetchall(
-            """SELECT trace_id,rack_id,MAX(slot_id) slot_id,MIN(ts_ms) started_ms,
-        MAX(ts_ms) updated_ms,COUNT(*) event_count FROM events
-        WHERE (? IS NULL OR rack_id=?) AND (? IS NULL OR slot_id=?)
-        GROUP BY trace_id,rack_id ORDER BY MAX(id) DESC LIMIT ?""",
+            """WITH recent AS (
+                SELECT trace_id, rack_id, MAX(slot_id) slot_id, MIN(ts_ms) started_ms,
+                       MAX(ts_ms) updated_ms, COUNT(*) event_count, MAX(id) latest_id
+                FROM events WHERE (? IS NULL OR rack_id=?) AND (? IS NULL OR slot_id=?)
+                GROUP BY trace_id, rack_id ORDER BY latest_id DESC LIMIT ?
+            )
+            SELECT r.trace_id, r.rack_id, r.slot_id, r.started_ms, r.updated_ms, r.event_count,
+                   e.event latest_event
+            FROM recent r JOIN events e ON e.id=r.latest_id ORDER BY r.latest_id DESC""",
             (rack, rack, slot, slot, limit),
         )
         return [dict(row) for row in rows]

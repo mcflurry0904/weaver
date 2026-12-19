@@ -43,3 +43,8 @@
 - 六项全部通过，无 BLOCKED 项。分阶段提交为 53354df、d3e5f32、059c306、126a8a4、a796bdd、66b3d12。
 - 实测和一键命令见 reports/multislot_summary.md。测试结束后无本轮服务留在后台。
 - 真实火山请求新增 0，Colab 操作 0。对照通过的上游目录为 loom-gateway、virtual-loom-3d、loom-motion、loom-eval、loom-workspace。
+
+## Web 控制台改版
+- [x] 关闭 loom-workspace，确认 8760、8761、8770、8790、8800、8801 均已释放。
+- [x] 按 Ant Design 6 设计规范改版。机柜监控、任务队列、运行轨迹三视图完成，保留原生单页与离线启动。
+- [x] 离线复验通过，Ruff、mypy、111 项测试、96.32% 总覆盖率。Chrome 验证 320、390、768、1080、1440 像素宽度及断线恢复、策略覆盖提示、队列、轨迹搜索与分页。预览见 reports/console_ant_desktop.png 和 reports/console_ant_mobile.png。

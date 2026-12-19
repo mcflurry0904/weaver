@@ -75,6 +75,9 @@ async def test_rack_scoped_audit(tmp_path):
         assert len(await store.events("alert", rack="b")) == 1
         rows = await store.traces(rack="b", slot="same")
         assert len(rows) == 1 and rows[0]["trace_id"] == "shared"
+        await store.log("a", "same", "shared", "failed", ts_ms=1)
+        assert (await store.traces(1, rack="a"))[0]["latest_event"] == "failed"
+        assert (await store.traces(rack="b", slot="same"))[0]["latest_event"] == "snapshot"
         assert not await store.traces(rack="a' OR 1=1")
     finally:
         await store.close()
