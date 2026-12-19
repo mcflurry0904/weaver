@@ -1,14 +1,16 @@
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import WebSocketException
 
 from ..config import WeaverConfig
-from ..models import ActionIntent, CalibrationPoints, Camera, Contract, Options, Slot
+from ..models import ActionIntent, CalibrationPoints, Camera, Contract, Options, PowerReading, Slot
 
 
 class Event(Contract):
@@ -44,6 +46,8 @@ class GatewayClient:
         self.ws = f"{url.replace('http', 'ws', 1)}/ws/v1/racks/{self.rack}/events"
         self.alarm: Alarm | None = None
         self.stopped = asyncio.Event()
+        self.power_supported: bool | None = None
+        self.before_motion: Callable[[], None] | None = None
 
     def trip(self, exc: Alarm) -> None:
         if not self.alarm:
@@ -54,14 +58,26 @@ class GatewayClient:
         if self.alarm:
             raise self.alarm
 
+    def rearm(self) -> None:
+        self.alarm = None
+        self.stopped.clear()
+
     async def request(
         self, method: str, path: str, trace: str, body: object = None
     ) -> dict[str, Any]:
-        if path not in {"estop", "reset", "status"}:
+        if path not in {"estop", "reset", "status", "slots"}:
             self.check()
+        if self.before_motion and (path == "actions" or path.startswith("slots/")):
+            self.before_motion()
         response = await self.http.request(
             method, f"{self.base}/{path}", headers={"X-Loom-Trace-Id": trace}, json=body
         )
+        if path.split("/")[0] == "power" and response.status_code in {404, 405, 501}:
+            self.power_supported = False
+            logging.getLogger(__name__).warning(
+                "%s power unavailable HTTP %d [%s]", self.rack, response.status_code, trace
+            )
+            return {}
         data: dict[str, Any] = response.json()
         if response.is_error:
             error = data["error"]
@@ -69,7 +85,7 @@ class GatewayClient:
             args = (code, error["trace_id"], error["message"])
             if response.status_code == 409 and code == "RACK_BUSY":
                 raise Busy(*args)
-            if code in {"RACK_ALARMED", "HARDWARE_EXECUTION_ERROR"}:
+            if code == "RACK_ALARMED" or (code == "HARDWARE_EXECUTION_ERROR" and path != "power"):
                 self.trip(Alarm(*args))
                 self.check()
             raise GatewayError(*args)
@@ -81,6 +97,40 @@ class GatewayClient:
 
     async def status(self, trace: str) -> dict[str, Any]:
         return await self.request("GET", "status", trace)
+
+    async def power(self, trace: str) -> dict[str, PowerReading] | None:
+        data = await self.request("GET", "power", trace)
+        if not data:
+            return None
+        self.power_supported = True
+        return {k: PowerReading.model_validate(v) for k, v in data["slots"].items()}
+
+    async def charge(self, trace: str, key: str, enabled: bool) -> PowerReading | None:
+        data = await self.request(
+            "PATCH", "power/" + quote(key, safe=""), trace, {"charging": enabled}
+        )
+        if not data:
+            return None
+        if data.pop("slot_id") != key or data["charging"] != enabled:
+            raise ValueError("charging acknowledgement mismatch")
+        data.pop("trace_id")
+        return PowerReading.model_validate(data)
+
+    async def stream(
+        self, delay_ms: int
+    ) -> AsyncGenerator[Event | Literal["connected", "disconnected"], None]:
+        while True:
+            try:
+                async with connect(self.ws, proxy=None, close_timeout=1) as socket:
+                    yield "connected"
+                    async for event in self.events(socket):
+                        if event.type == "hardware.alarm":
+                            self.trip(Alarm(event.type, event.trace_id, str(event.payload)))
+                        yield event
+            except (WebSocketException, OSError, ValueError) as exc:
+                logging.getLogger(__name__).warning("WS %s lost: %s", self.rack, exc)
+            yield "disconnected"
+            await asyncio.sleep(delay_ms / 1000)
 
     async def slots(self, trace: str) -> dict[str, Slot]:
         data = await self.request("GET", "slots", trace)

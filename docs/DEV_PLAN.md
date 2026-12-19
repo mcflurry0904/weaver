@@ -1,4 +1,38 @@
-# Phase 1 验收记录
+# Weaver 验收记录
+
+## Phase 2 多槽调度与运维
+
+| Milestone | 验收内容 | 累计测试 |
+| --- | --- | ---: |
+| 6 | 只读核对上游、扩展配置、SQLite 并发写入和重启恢复 | 53 |
+| 7 | 独立 FSM、按机柜互斥、冻结和优先级抢占 | 56 |
+| 8 | 可复现会话轮换、非均匀退避、过期任务重新观察 | 58 |
+| 9 | 充电滞回、配额、温控、协议降级、WS 重连、受控复位和持久熔断 | 64 |
+| 10 | 运行时、FastAPI、管理命令、PNG 白名单及路径防护 | 72 |
+| 11 | 8 槽连续 Mock、REST 告警、守护降级、后台异常、真实 matrix_8 与 Phase 1 回归 | 77 |
+
+### 离线复现
+
+```powershell
+pytest -q -s tests/test_phase2_multi_slot_e2e_mock.py tests/test_anti_mutex_scheduler.py
+```
+
+固定种子下 300 步产生 101 个会话块，150 mm 槽距的等待值为 530 至 1133 ms，均高于 500 ms 机械下界。连续 Mock 使用本机 HTTP/WS、合成 JPEG、真实 Runner 及进程内 ASGI 管理面。为缩短测试单独配置了更小的切换等待参数。
+
+一次实测中 24 个常规窗口的同槽连续步数为 4、2、3、2、3、4、2、3、1，最后一段在采样结束时截断。活跃峰值 3，内部 409 为 0。首个 HIGH 从入队到 dispatch 为 157 ms，包含当前动作剩余时间和跨槽等待。phone_01 注入 (+6, −4) mm、5° 后自动 PATCH 一次并重试命中，8 槽均完成业务。电量 12%、20%、30% 按低电量优先分配两个名额，80% 停充并让位。42°C 停充隔离、36°C 恢复。断开 WS 后重连，第一次告警一次复位恢复，第二次连续两次失败后保持 CIRCUIT_OPEN，拒绝任务，人工带复位解除。
+
+### 真实 3D 栈
+
+```powershell
+.\scripts\virtual.ps1 -Headless -Scenario all
+.\scripts\virtual.ps1 -Headless -Scenario phase2
+```
+
+第二条命令通过 `virtual-loom serve --preset matrix_8` 启动上游自带的 4×2 布局。外部夹具通过 /ws/stage 的 mock_mode_change 混配两种画面。真实 HTTP 管理面监听 127.0.0.1:8790。最终记录见 `artifacts/session-b6364ab5-61e4-4013-9d7a-6e67d3b98144/phase2.json`。调度器在 phone_07 连续轻触 4 次，切换到 phone_03 再执行 1 次。向其他 6 槽注入 HIGH，等待 2453 至 23204 ms，全部重新观察并通过验证。合计 7 次轻触、4 次上滑，8 台均有电量读数。逐轮核对 trace 和最新叠图，下载的 11 张对比 PNG、独立 weaver.db 及日志保存在同一 session。每次执行产生新目录。告警与温控边界值在 Mock 注入。
+
+最终 SQLite 快检通过，41 次底层动作均有完成记录，另有 44 次快照、11 条电源遥测和 2 次停充。Phase 1 回归报告位于 `artifacts/session-112c1b90-e928-44f9-bab0-0b570307de78/acceptance.json`。本轮 77 项测试全绿，总行覆盖率 97%，调度、仲裁、FSM、存储和熔断 100%，温控与运行时 95%，管理 API 99%。
+
+## Phase 1 验收记录
 
 每个阶段依次执行 `ruff check src tests`、`mypy src` 和 `pytest -v`，通过后再进入下一阶段。
 
@@ -13,4 +47,29 @@
 
 后续回归增加旧版浅色圆环、横梁投影与独立采样、发送前帧龄超限。按 README 的命令复验覆盖率。核心视觉与闭环各模块行覆盖率目标至少 85%。
 
-联调与离线套件分开。已用本地预构建 Three.js、虚拟 GRBL 和网关 virtual 预设执行靶纸点击。漂移热更新、视觉误差和故障场景用合成帧及本地服务测试。无真机精度承诺。
+## 真实 3D 栈复验（2026-12-19）
+
+使用本地已构建的 Three.js、Chrome 无头渲染、虚拟 GRBL 和网关 virtual 预设，默认 rack_01 / phone_01。以下命令从 Weaver 根目录运行，每次独立启动并释放服务。
+
+```powershell
+.\scripts\virtual.ps1 -Headless -Scenario target
+.\scripts\virtual.ps1 -Headless -Scenario drift
+.\scripts\virtual.ps1 -Headless -Scenario feed
+```
+
+一次启动复现全部场景可用 `.\scripts\virtual.ps1 -Headless -Scenario all`。独立验收的结果如下。
+
+| 场景 | 实测 | 本地 trace（位于 artifacts 下） |
+| --- | --- | --- |
+| target | 80 ms，计数区变化 41 像素，命中 | tr_953633a5b878ddea9ec35b41 |
+| drift 基线 | 拖动前命中 | tr_ce2470d68e0dae0321076834 |
+| drift 恢复 | 自动 PATCH 一次，HTTP 200，重新捕获后点击命中，计数区变化 30 像素 | tr_96a425e66237876147e7bae9 |
+| feed | 识别四行标题，从 (648, 1560) 上滑至 (648, 840)，三行共同上移 75.67 个画布像素，验证通过 | tr_8b2c5e4bd6f16ea2ab485134 |
+
+各 trace 保存 events.jsonl、俯视叠图、动作前后图及 verification.png。虚拟端的 taps 仅统计抬笔，命中还要校验靶环稳定性和网关报告的落点。标题呈周期排列，报告值是两帧之间的可见相位差。固定 420 ms 可能不满足带随机扰动的分段速度约束，滑动时长由运动规划器选定。
+
+外部夹具通过 /ws/stage 的 slot_pose_dragged 将手机从 (56, 100) mm、0° 拖至 (62, 96) mm、5°，确认网关原标定不变。脚本在 Weaver 启动前用 export-phones-yaml 保存注入后的物理角点，结束后读回该副本和网关角点。因为网关更新时会整槽 PUT，回写后的模拟位姿单独记录，不参与误差计算。真值文件和验收报告位于 `artifacts/session-7d9126be-3a82-4a72-907a-303a557f1eb3/`。
+
+初测上下边框内缩使最大角点误差达 1.7794 mm。加入原始轮廓安检、刚体最小二乘拟合和残差检查后，按 TL/TR/BR/BL 顺序的欧氏误差为 0.5308、0.5381、0.5180、0.5105 mm，最大值 **0.5381 mm**。顶边方向误差 **0.0093°**。本次俯视检查在业务点击前触发，纠偏后一次命中。先点击失败再纠偏重试的分支由 Mock E2E 覆盖。
+
+离线验收使用 48 项测试，包括不等宽边框、抗锯齿、JPEG、台面纹理、遮挡、两种计数布局和靶外误触。Ruff 和严格 mypy 通过，行覆盖率 96%，闭环 95%，标定 94%。这些数据仅针对本次虚拟场景和合成回归，不代表真机精度。

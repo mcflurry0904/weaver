@@ -1,12 +1,14 @@
+import math
+
 import cv2
 import numpy as np
 
-from ..models import ScreenObservation, Slot, Tap
+from ..models import ScreenObservation, Slot, Tap, Verification
 from .base import VisualPolicy
 
 
 class TargetPolicy(VisualPolicy):
-    def __init__(self, threshold: float = 2, dwell_ms: int = 450):
+    def __init__(self, threshold: float = 2, dwell_ms: int = 80):
         self.threshold = threshold
         self.dwell_ms = dwell_ms
 
@@ -19,18 +21,24 @@ class TargetPolicy(VisualPolicy):
             phone_id=slot.slot_id, pixel_xy=(x * w / 360, y * h / 800), dwell_ms=self.dwell_ms
         )
 
-    def verify(self, before: ScreenObservation, after: ScreenObservation) -> bool:
-        if before.target is None:
-            return False
-        x, y = map(round, before.target)
-        roi = np.s_[y - 21 : y + 22, x - 21 : x + 22]
-        a, b = before.image[roi], after.image[roi]
-        diff = cv2.absdiff(a, b)
-        blue, green, red = cv2.split(b)
-        # The shaded mechanical tip also turns dark red. Look for the brighter screen ink.
-        mark = ((red > 195) & (green < 100) & (blue < 100)) | (
-            (blue > 180) & (red < 120) & (green < 155)
-        )
-        return bool(
-            diff.mean() >= self.threshold and np.count_nonzero(mark & (diff.max(axis=2) > 45)) >= 12
-        )
+    def verify(self, before: ScreenObservation, after: ScreenObservation) -> Verification:
+        # Static ring. The up event changes just the numeric suffix of the header.
+        if not before.target or not after.target or math.dist(before.target, after.target) > 5:
+            return Verification(False, "unstable_target")
+        gray = [cv2.cvtColor(o.image, cv2.COLOR_BGR2GRAY) for o in (before, after)]
+        # Two shipped layouts: inline monospace label, or a right-aligned counter.
+        for x, y, r, b in ((136, 19, 176, 43), (295, 42, 340, 68)):
+            left, right = (im[y:b, x:r] for im in gray)
+            if any(np.count_nonzero(p < 180) < 10 or p.mean() < 155 for p in (left, right)):
+                continue
+            delta = cv2.absdiff(left, right)
+            # Reject motion or occlusion of the label immediately before the digits.
+            prefix = cv2.absdiff(gray[0][y:b, x - 52 : x], gray[1][y:b, x - 52 : x])
+            changed = int(np.count_nonzero(delta > 48))
+            if (
+                changed >= 8
+                and delta.mean() >= self.threshold
+                and prefix.mean() < max(3, delta.mean() * 0.5)
+            ):
+                return Verification(True, "tap_counter", (x, y, r, b), changed)
+        return Verification(False, "counter_unchanged")

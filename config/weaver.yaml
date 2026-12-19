@@ -12,6 +12,7 @@ sentry_hz: 2
 beam_margin_mm: 20
 diff_threshold: 5
 hit_threshold: 2
+tap_dwell_ms: 80
 miss_limit: 2
 center_limit_mm: 2
 angle_limit_deg: 1.5
@@ -21,3 +22,30 @@ workspace_mm: [400, 400]
 park_mm: [200, 385]
 # 没有 references 时，使用启动时标定正确、俯视可见的参考槽位。
 anchor_slots: [phone_01, phone_02]
+
+scheduler:
+  min_active: 2
+  max_active: 3
+  burst_min: 2
+  burst_max: 4
+  cooldown_ms: 3000
+  switch_floor_ms: 180
+  jitter_ms: 700
+  max_intent_age_ms: 2000
+  max_calibration_failures: 3
+power_thermal:
+  start_pct: 30
+  stop_pct: 80
+  max_concurrent_charging: 2
+  temp_high_c: 42.0
+  temp_recover_c: 36.0
+  poll_s: 10
+circuit_breaker:
+  max_reset_attempts: 2
+  backoff_ms: 1000
+  reconnect_ms: 1000
+storage:
+  path: artifacts/weaver.db
+api:
+  host: 127.0.0.1
+  port: 8790

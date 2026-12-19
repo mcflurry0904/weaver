@@ -94,6 +94,44 @@ def test_virtual_geometry(slot):
     assert abs(result.yaw_delta_deg - 5) < 0.5
 
 
+@pytest.mark.parametrize("yaw", [5, -5])
+def test_rendered_aperture_with_unequal_insets(slot, yaw):
+    # The released scene maps a 68 x 154 mm aperture onto a 72 x 160 mm body.
+    cal = DriftCalibrator(load_config(preset="virtual"))
+    truth = rotated(slot, yaw=yaw)
+    center = truth.mean(axis=0)
+    edge = truth - center
+    horizontal = (truth[1] - truth[0]) / 72
+    vertical = (truth[3] - truth[0]) / 160
+    visible = (
+        truth
+        - np.sign(edge @ horizontal)[:, None] * 2 * horizontal
+        - np.sign(edge @ vertical)[:, None] * 3 * vertical
+    )
+    pixels = project(np.linalg.inv(cal.img_to_mm), visible) - 0.5
+    im = np.full((720, 1280, 3), 191, np.uint8)
+    for x in range(0, 1280, 15):
+        cv2.line(im, (x, 0), (x, 719), (233, 230, 230))
+    poly = np.rint(pixels * 16).astype(np.int32)
+    cv2.polylines(im, [poly], True, (39, 30, 18), 7, cv2.LINE_AA, shift=4)
+    cv2.fillConvexPoly(im, poly, (255, 255, 255), cv2.LINE_AA, shift=4)
+    cv2.line(im, (350, 78), (520, 370), (139, 139, 139), 1, cv2.LINE_AA)
+    jpeg = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 88])[1]
+    result = cal.measure(CameraFrame(cv2.imdecode(jpeg, 1), 1, 1, (200, 385), False), slot)
+    actual = np.array(result.calibration.physical_mm)
+    assert result.drifted and np.max(np.linalg.norm(actual - truth, axis=1)) < 1
+    assert abs(result.yaw_delta_deg - yaw) < 0.5
+    assert np.linalg.norm(actual[0] - actual[3]) == pytest.approx(160)
+
+
+def test_rigid_fit_cannot_hide_invalid_measurement(slot):
+    cal = DriftCalibrator(config())
+    q = rotated(slot)
+    smaller = q.mean(axis=0) + (q - q.mean(axis=0)) * 0.955
+    with pytest.raises(UnsafeCalibration):
+        cal.measure(table(smaller), slot)
+
+
 def test_triggers(slot):
     cal = DriftCalibrator(config())
     frame = table(np.asarray(slot.calibration_points.physical_mm))

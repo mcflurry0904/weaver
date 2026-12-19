@@ -50,3 +50,10 @@ def test_contracts():
         Tap(phone_id="a", pixel_xy=(float("nan"), 2))
     with pytest.raises(ValidationError):
         CalibrationPoints(pixel=[(1, 2)] * 3, physical_mm=[(0, 0)] * 4)
+
+
+def test_short_taps():
+    assert load_config(preset="virtual").tap_dwell_ms == WeaverConfig().tap_dwell_ms == 80
+    for ms in (59, 151, 1000):
+        with pytest.raises(ValidationError):
+            WeaverConfig(tap_dwell_ms=ms)

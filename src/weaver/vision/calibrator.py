@@ -92,6 +92,21 @@ def metrics(points: Matrix) -> tuple[float, float, float]:
     return cv2.contourArea(points.astype(np.float32)), float(lengths[0] / lengths[1]), angle
 
 
+def fit_rigid(old: Matrix, measured: Matrix) -> Matrix:
+    """Least-squares rotation and translation of a phone with unchanged dimensions.
+
+    Bright pixels end inside the bezel. Their distances to the centre can shrink
+    differently on each axis. Opposite edges still constrain the centre and yaw.
+    """
+    source = old - old.mean(axis=0)
+    center = measured.mean(axis=0)
+    target = measured - center
+    dot = float(np.sum(source * target))
+    cross = float(np.sum(source[:, 0] * target[:, 1] - source[:, 1] * target[:, 0]))
+    rotation = np.array([[dot, cross], [-cross, dot]]) / math.hypot(dot, cross)
+    return np.asarray(source @ rotation + center, np.float64)
+
+
 class DriftCalibrator:
     def __init__(self, config: WeaverConfig):
         self.config = config
@@ -178,7 +193,11 @@ class DriftCalibrator:
         for quad in screens(frame.image):
             points = expand(project(self.img_to_mm, quad), self.config.bezel_mm)
             try:
-                candidates.append(self.validate(slot, points))
+                # Validate the raw outline first. A fit must never conceal a bad detection.
+                self.validate(slot, points)
+                fitted = fit_rigid(np.asarray(slot.calibration_points.physical_mm), points)
+                if np.max(np.linalg.norm(points - fitted, axis=1)) <= 2.5:
+                    candidates.append(self.validate(slot, fitted))
             except UnsafeCalibration:
                 continue
         if len(candidates) != 1:

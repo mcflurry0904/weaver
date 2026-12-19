@@ -15,10 +15,67 @@ class HandMount(Contract):
     offset_mm: tuple[float, float, PositiveFloat]
     fov_deg: float = Field(gt=0, lt=180)
     plane_z_mm: float = Field(ge=0)
+    hover_dx_mm: float = 0
     hover_dy_mm: float = 0
 
 
+class SchedulerConfig(Contract):
+    min_active: PositiveInt = 2
+    max_active: PositiveInt = 3
+    burst_min: PositiveInt = 2
+    burst_max: PositiveInt = 4
+    cooldown_ms: PositiveInt = 3000
+    switch_floor_ms: PositiveInt = 180
+    rapid_mm_s: PositiveFloat = 300
+    jitter_ms: PositiveInt = 700
+    max_intent_age_ms: PositiveInt = 2000
+    max_calibration_failures: PositiveInt = 3
+    seed: int | None = None
+    policies: dict[str, Literal["target_grid", "feed_scroll"]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def bounds(self) -> Self:
+        if self.min_active > self.max_active or self.burst_min > self.burst_max:
+            raise ValueError("invalid scheduler range")
+        return self
+
+
+class PowerConfig(Contract):
+    start_pct: float = Field(default=30, ge=0, le=100)
+    stop_pct: float = Field(default=80, ge=0, le=100)
+    max_concurrent_charging: PositiveInt = 2
+    temp_high_c: float = 42
+    temp_recover_c: float = 36
+    poll_s: PositiveFloat = 10
+
+    @model_validator(mode="after")
+    def hysteresis(self) -> Self:
+        if self.start_pct >= self.stop_pct or self.temp_recover_c >= self.temp_high_c:
+            raise ValueError("invalid hysteresis")
+        return self
+
+
+class BreakerConfig(Contract):
+    max_reset_attempts: int = Field(default=2, ge=0, le=10)
+    backoff_ms: PositiveInt = 1000
+    reconnect_ms: PositiveInt = 1000
+
+
+class StorageConfig(Contract):
+    path: Path = Path("artifacts/weaver.db")
+
+
+class ApiConfig(Contract):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8790, ge=1, le=65535)
+
+
 class WeaverConfig(Contract):
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    power_thermal: PowerConfig = Field(default_factory=PowerConfig)
+    circuit_breaker: BreakerConfig = Field(default_factory=BreakerConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     gateway_url: str = "http://127.0.0.1:8760"
     rack_id: str = Field(default="rack_01", pattern=r"^[\w-]+$")
     slot_id: str = Field(default="phone_01", pattern=r"^[\w-]+$")
@@ -34,7 +91,7 @@ class WeaverConfig(Contract):
     beam_projection: tuple[PositiveFloat, float] = (1, 0)
     diff_threshold: PositiveFloat = 5
     hit_threshold: PositiveFloat = 2
-    tap_dwell_ms: PositiveInt = 450
+    tap_dwell_ms: int = Field(default=80, ge=60, le=150)
     miss_limit: PositiveInt = 2
     center_limit_mm: PositiveFloat = 2
     angle_limit_deg: PositiveFloat = 1.5

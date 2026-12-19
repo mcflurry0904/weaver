@@ -1,10 +1,12 @@
 # Run from a prepared Windows checkout. Only processes started here are stopped.
-param([switch]$Headless, [int]$Count=1)
+param([switch]$Headless, [ValidateRange(1,1000)][int]$Count=1,
+      [ValidateSet("target","drift","feed","all","phase2")][string]$Scenario="target",
+      [string]$Slot="phone_01")
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $sim=(Resolve-Path "$root/../virtual-loom-3d").Path
 $gateway=(Resolve-Path "$root/../loom-gateway").Path
-$weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
+$python=(Resolve-Path "$root/.venv/Scripts/python.exe").Path
 $daemon=(Resolve-Path "$sim/backend/.venv/Scripts/virtual-loom.exe").Path
 $server=(Get-Command loom-gateway).Source
 $log=New-Item -ItemType Directory -Force -Path "$root/artifacts/session-$([guid]::NewGuid())"
@@ -27,11 +29,17 @@ function Wait-LoomService($process,$url) {
 Push-Location $root
 try {
     $env:PYTHONDONTWRITEBYTECODE="1"
-    if (Get-NetTCPConnection -LocalPort 8760,8761,8770 -State Listen -ErrorAction SilentlyContinue) {
-        throw "Ports 8760, 8761 and 8770 must be free for this isolated session"
+    $ports=@(8760,8761,8770)
+    $stageArgs="serve --config ../config/virtual_rack.yaml"
+    if ($Scenario -eq "phase2") {
+        $ports+=8790
+        $stageArgs="serve --preset matrix_8"
+    }
+    if (Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue) {
+        throw "Ports $ports must be free for this isolated session"
     }
     if (!(Test-Path "$sim/frontend/dist/index.html")) {throw "Missing frontend/dist/index.html"}
-    $v=Start-LoomService $daemon "serve --config ../config/virtual_rack.yaml" "stage" "$sim/backend"
+    $v=Start-LoomService $daemon $stageArgs "stage" "$sim/backend"
     Wait-LoomService $v "http://127.0.0.1:8770/health"
     $g=Start-LoomService $server "serve --preset virtual" "gateway" $gateway
     Wait-LoomService $g "http://127.0.0.1:8760/health"
@@ -42,8 +50,6 @@ try {
     } else {
         Start-Process $url
     }
-    & $weaver inspect --preset virtual
-    if ($LASTEXITCODE -ne 0) {throw "inspect failed"}
     $cameras=(Invoke-RestMethod "http://127.0.0.1:8760/api/v1/racks/rack_01/cameras").cameras
     foreach ($cam in $cameras) {
         $ready=$false
@@ -54,7 +60,15 @@ try {
         }
         if (!$ready) {throw "No stage frames. Check $log"}
     }
-    & $weaver run --preset virtual --count $Count
+    if ($Scenario -eq "phase2") {
+        & $python scripts/acceptance_phase2.py prepare $log.FullName
+        if ($LASTEXITCODE -ne 0) {throw "Matrix setup failed. Check $log"}
+        $weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
+        $null=Start-LoomService $weaver "serve --preset virtual --db `"$log/weaver.db`"" "weaver" $root
+        & $python scripts/acceptance_phase2.py verify $log.FullName
+    } else {
+        & $python scripts/acceptance.py $Scenario.ToLowerInvariant() $log.FullName $Slot $Count
+    }
     if ($LASTEXITCODE -ne 0) {throw "Run failed. See artifacts and $log"}
 } finally {
     foreach ($p in $started) {

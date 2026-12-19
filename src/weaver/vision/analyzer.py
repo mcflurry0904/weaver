@@ -69,7 +69,10 @@ def find_cards(image: Image) -> tuple[float, ...]:
     # Feed Card headings occupy the left side. Exclude white margins and black warp padding.
     panel = image[70:780, 40:145]
     gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
-    rows = np.flatnonzero(((gray > 25) & (gray < 185)).sum(axis=1) >= 6)
+    # The lower edge of a partial warp can create a narrow band against black padding.
+    rows = np.flatnonzero(
+        (((gray > 25) & (gray < 185)).sum(axis=1) >= 6) & ((gray > 200).mean(axis=1) > 0.28)
+    )
     bands = np.split(rows, np.where(np.diff(rows) > 3)[0] + 1)
     return tuple(float(b.mean() + 70) for b in bands if 3 <= len(b) <= 23)
 
@@ -81,6 +84,7 @@ class ScreenAnalyzer:
     def hover(self, slot: Slot) -> Point:
         x, y = np.mean(slot.calibration_points.physical_mm, axis=0)
         if self.config.hand:
+            x += self.config.hand.hover_dx_mm
             y += self.config.hand.hover_dy_mm
         if not (0 <= x <= self.config.workspace_mm[0] and 0 <= y <= self.config.workspace_mm[1]):
             raise ValueError("hover outside workspace")

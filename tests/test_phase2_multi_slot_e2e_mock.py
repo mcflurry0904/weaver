@@ -1,0 +1,274 @@
+"""One continuous rack with real HTTP/WS, JPEG frames and a local ASGI manager."""
+
+import asyncio
+import json
+import math
+from itertools import groupby
+
+import cv2
+import httpx
+import numpy as np
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from test_analyzer_and_policies import feed, grid
+from test_drift_calibrator_synthetic import config, rotated, table
+from test_runner_e2e_mock import Rack
+
+from weaver.api.app import create_app
+from weaver.clients.camera import now_ms
+from weaver.models import Slot
+from weaver.runtime.orchestrator import MultiSlotOrchestrator
+from weaver.scheduler.arbiter import trace_id
+
+BASE = "/api/v1/racks/rack_01"
+KEYS = [f"phone_{i:02}" for i in range(1, 9)]
+
+
+class Matrix(Rack):
+    def __init__(self, slot):
+        super().__init__(slot)
+        self.matrix = {}
+        for index, k in enumerate(KEYS):
+            s = slot.model_copy(deep=True)
+            s.slot_id = k
+            s.calibration_points.physical_mm = tuple(
+                (x + 90 * (index % 4), y + 180 * (index // 4))
+                for x, y in slot.calibration_points.physical_mm
+            )
+            self.matrix[k] = s
+        self.physical = {
+            k: np.array(s.calibration_points.physical_mm) for k, s in self.matrix.items()
+        }
+        self.power = {k: dict(battery_pct=55, temp_c=32, charging=False) for k in KEYS}
+        self.counts = dict.fromkeys(KEYS, 0)
+        self.max_charging = self.collisions = self.resets = 0
+        self.occupied = self.reset_failure = False
+        self.alarmed = False
+
+    async def emit(self, kind="power.telemetry"):
+        payload = (
+            {"slots": self.power}
+            if kind == "power.telemetry"
+            else {"source": "test", "reason": "fault", "estop_triggered": True}
+        )
+        await self.ws.send_json(
+            dict(
+                type=kind,
+                payload=payload,
+                rack_id="rack_01",
+                ts_ms=now_ms(),
+                trace_id=trace_id(),
+                event_id="e",
+            )
+        )
+
+    async def rest(self, req):
+        path = req.match_info["path"]
+        trace = req.headers["X-Loom-Trace-Id"]
+
+        def ok(**data):
+            return web.json_response(dict(trace_id=trace, **data))
+
+        def error(code):
+            return web.json_response(
+                dict(error=dict(trace_id=trace, code=code, message="fail")), status=409
+            )
+
+        if path == "slots":
+            return ok(slots=[s.model_dump() for s in self.matrix.values()])
+        if path == "power":
+            return ok(slots=self.power)
+        if path == "reset":
+            self.resets += 1
+            assert await req.json() == {"home": False}
+            if self.reset_failure:
+                return error("RACK_ALARMED")
+            self.alarmed = False
+            return ok(state="idle", z_is_down=False)
+        if path.startswith("power/"):
+            k = path.split("/")[1]
+            self.power[k].update(await req.json())
+            self.max_charging = max(
+                self.max_charging, sum(p["charging"] for p in self.power.values())
+            )
+            await self.emit()
+            return ok(slot_id=k, **self.power[k])
+        if path.startswith("slots/"):
+            k = path.split("/")[1]
+            self.patches.append(k)
+            self.matrix[k] = Slot.model_validate(self.matrix[k].model_dump() | await req.json())
+            return ok(slot=self.matrix[k].model_dump())
+        if path != "actions":
+            return await super().rest(req)
+        if self.occupied:
+            self.collisions += 1
+            return error("RACK_BUSY")
+        if self.alarmed:
+            return error("RACK_ALARMED")
+        self.occupied = True
+        try:
+            await asyncio.sleep(0.012)
+            intent = (await req.json())["intent"]
+            self.calls.append(intent)
+            if intent["type"] == "move":
+                self.gantry = intent["target_mm"]
+            else:
+                k = intent["phone_id"]
+                assert intent["type"] == ("swipe" if k in KEYS[1::2] else "tap")
+                if math.dist(self.gantry, self.physical[k].mean(axis=0)) < 1:
+                    self.counts[k] += 1
+            return ok(
+                status="completed",
+                dry_run=False,
+                execution=dict(z_is_down=False, final_gantry_mm=self.gantry),
+            )
+        finally:
+            self.occupied = False
+
+    async def snapshot(self, req):
+        await asyncio.sleep(0.003)
+        self.frame_id += 1
+        x, y = self.gantry
+        if req.match_info["name"] == "sentry":
+            image = table(*self.physical.values()).image
+        else:
+            k = min(KEYS, key=lambda k: math.dist(self.physical[k].mean(axis=0), self.gantry))
+            n = self.counts[k]
+            image = feed(240 * n) if k in KEYS[1::2] else grid(taps=n)
+        return web.Response(
+            body=cv2.imencode(".jpg", image)[1].tobytes(),
+            content_type="image/jpeg",
+            headers={
+                "X-Loom-Frame-Id": str(self.frame_id),
+                "X-Loom-Timestamp-Ms": str(now_ms()),
+                "X-Loom-Gantry-Pos": f"{x},{y},0",
+            },
+        )
+
+
+async def wait(predicate):
+    async with asyncio.timeout(25):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def test_matrix(slot, tmp_path):
+    m = Matrix(slot)
+    app = web.Application()
+    app.router.add_get("/ws/v1/racks/rack_01/events", m.events)
+    app.router.add_route("*", BASE + "/{path:.*}", m.rest)
+    app.router.add_get("/api/cameras/{name}/snapshot.jpg", m.snapshot)
+    async with TestServer(app) as server:
+        cfg = m.cfg = config(
+            gateway_url=str(server.make_url("/")).rstrip("/"),
+            artifacts=tmp_path,
+            storage={"path": tmp_path / "test.db"},
+            scheduler=dict(
+                seed=42,
+                policies=dict.fromkeys(KEYS[1::2], "feed_scroll"),
+                switch_floor_ms=2,
+                jitter_ms=6,
+                rapid_mm_s=100000,
+                cooldown_ms=100,
+            ),
+            circuit_breaker=dict(backoff_ms=10, reconnect_ms=20),
+            settle_ms=2,
+            poll_ms=2,
+        )
+        rt = MultiSlotOrchestrator(cfg)
+        await rt.start()
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(cfg, rt)),
+                base_url="http://127.0.0.1:8790",
+            ) as api:
+                await exercise(m, rt, api)
+        finally:
+            await rt.close()
+
+
+async def exercise(m, rt, api):
+    await wait(lambda: rt.current and m.occupied)
+    first = rt.current
+    k = next(k for k in KEYS[::2] if k != first.slot_id)
+    m.physical[k] = rotated(m.matrix[k])
+    high = (await api.post(BASE + "/slots/" + k + "/tasks", json={"kind": "run_once"})).json()[
+        "trace_id"
+    ]
+    await wait(lambda: m.patches and rt.slots[k].data.completed)
+    assert m.patches == [k] and not rt.slots[k].data.drift
+    assert (
+        max(np.linalg.norm(m.physical[k] - m.matrix[k].calibration_points.physical_mm, axis=1)) < 1
+    )
+    for key, pct in zip(KEYS[:3], [30, 20, 12], strict=True):
+        m.power[key]["battery_pct"] = pct
+    a, b, c = KEYS[:3]
+    await m.emit()
+    await wait(lambda: m.power[c]["charging"] and m.power[b]["charging"])
+    m.power[c]["battery_pct"] = 80
+    await m.emit()
+    await wait(lambda: m.power[a]["charging"] and not m.power[c]["charging"])
+    m.power[b]["temp_c"] = 42
+    await m.emit()
+    await wait(lambda: rt.slots[b].data.hot and not m.power[b]["charging"])
+    assert (await api.get(BASE + "/slots/" + b)).json()["state"] == "THERMAL_THROTTLE"
+    m.power[b]["temp_c"] = 36
+    await m.emit()
+    await wait(lambda: not rt.slots[b].blocked and m.power[b]["charging"])
+    await wait(lambda: all(f.data.completed for f in rt.slots.values()) and rt.scheduler.turn >= 24)
+    await api.post(BASE + "/pause")
+    await wait(lambda: rt.current is None)
+    assert len((await api.get(BASE + "/slots")).json()) == 8
+    assert (await api.get("/api/v1/slots/" + k + "/latest-overlay.png")).content.startswith(
+        b"\x89PNG"
+    )
+    info = (await api.get("/api/v1/traces/" + high)).json()["events"]
+    assert any(e["event"] == "drift" for e in info)
+    dispatch = [
+        e
+        for t in await rt.store.traces(500)
+        for e in await rt.store.events(t["trace_id"])
+        if e["event"] == "dispatch"
+    ]
+    dispatch.sort(key=lambda e: e["id"])
+    assert dispatch[1]["trace_id"] == high and dispatch[1]["payload"]["preempt"]
+    assert any(e["payload"]["source"] == "retry" for e in dispatch)
+    peak = max(len(e["payload"]["active"]) for e in dispatch)
+    normal = [e["slot_id"] for e in dispatch if e["payload"]["priority"] == "NORMAL"]
+    bursts = [len(list(g)) for _, g in groupby(normal)]
+    assert peak <= 3 and max(bursts) >= 2 and m.max_charging == 2 and not m.collisions
+    old = m.ws
+    await old.close()
+    await wait(lambda: m.ws != old and rt.connected)
+    await m.emit("hardware.alarm")
+    await wait(lambda: m.resets == 1 and not rt.arb.frozen)
+    m.reset_failure = True
+    await api.post(BASE + "/resume")
+    await wait(lambda: m.occupied)
+    await m.emit("hardware.alarm")
+    await wait(lambda: rt.breaker.state == "CIRCUIT_OPEN")
+    before = len(m.calls)
+    await asyncio.sleep(0.12)
+    assert before == len(m.calls) and m.resets == 3 and rt.arb.frozen
+    assert (await api.get(BASE)).json()["breaker"] == "CIRCUIT_OPEN"
+    assert (await api.post(BASE + "/slots/" + a + "/tasks", json={})).status_code == 409
+    m.reset_failure = False
+    await api.post(BASE + "/pause")
+    assert (await api.post(BASE + "/reset-breaker", json={"reset": True})).json()[
+        "breaker"
+    ] == "CLOSED"
+    print(
+        json.dumps(
+            dict(
+                peak=peak,
+                normal=len(normal),
+                bursts=bursts,
+                high_wait_ms=dispatch[1]["payload"]["wait_ms"],
+                collisions=m.collisions,
+                patches=m.patches,
+                max_charging=m.max_charging,
+                resets=m.resets,
+                completed={k: f.data.completed for k, f in rt.slots.items()},
+            )
+        )
+    )

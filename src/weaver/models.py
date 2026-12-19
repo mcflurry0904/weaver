@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Annotated, Literal
 
 import numpy as np
@@ -13,6 +14,37 @@ Size = tuple[PositiveInt, PositiveInt]
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class PowerReading(Contract):
+    battery_pct: float | None = Field(default=None, ge=0, le=100)
+    temp_c: float | None = None
+    charging: bool = False
+    fan_rpm: int | None = None
+
+
+class SlotState(StrEnum):
+    IDLE = "IDLE"
+    ACTIVE_SESSION = "ACTIVE_SESSION"
+    COOLDOWN = "COOLDOWN"
+    CALIBRATION_DRIFT = "CALIBRATION_DRIFT"
+    THERMAL_THROTTLE = "THERMAL_THROTTLE"
+    PAUSED = "PAUSED"
+    FAULTED = "FAULTED"
+
+
+class SlotSnapshot(PowerReading):
+    slot_id: str
+    state: SlotState = SlotState.IDLE
+    failures: int = 0
+    calibration_failures: int = 0
+    last_trace_id: str | None = None
+    paused: bool = False
+    hot: bool = False
+    drift: bool = False
+    faulted: bool = False
+    cooldown_until_ms: int = 0
+    completed: int = 0
 
 
 class CalibrationPoints(Contract):
@@ -82,6 +114,18 @@ class ScreenObservation:
     timestamp_ms: int
     target: Point | None = None
     cards: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class Verification:
+    hit: bool
+    signal: str
+    roi: tuple[int, int, int, int] | None = None
+    changed_pixels: int = 0
+    shift_px: float | None = None
+
+    def __bool__(self) -> bool:
+        return self.hit
 
 
 @dataclass(frozen=True)

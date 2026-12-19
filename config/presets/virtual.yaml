@@ -3,7 +3,7 @@ rack_id: rack_01
 slot_id: phone_01
 policy: target_grid
 settle_ms: 120
-tap_dwell_ms: 1000
+tap_dwell_ms: 80
 # y_screen = 200 + (y_head - 32 - 200) * (460 - 8.2) / (460 - 146)
 beam_projection: [1.4388535, -133.813]
 # 由 1280x720、垂直视场角 55°、光心高度 460 mm 在屏幕面 (8.2 mm) 计算。
@@ -15,4 +15,39 @@ hand:
   offset_mm: [0, -35, 110]
   fov_deg: 60
   plane_z_mm: 8.2
-  hover_dy_mm: 22
+  # 同时观察顶部计数和中央靶环，压头避开两者。
+  hover_dx_mm: 25
+  hover_dy_mm: -38
+
+scheduler:
+  min_active: 2
+  max_active: 3
+  burst_min: 2
+  burst_max: 4
+  cooldown_ms: 3000
+  switch_floor_ms: 180
+  jitter_ms: 700
+  max_intent_age_ms: 2000
+  max_calibration_failures: 3
+  seed: 42
+  policies:
+    phone_02: feed_scroll
+    phone_04: feed_scroll
+    phone_06: feed_scroll
+    phone_08: feed_scroll
+power_thermal:
+  start_pct: 30
+  stop_pct: 80
+  max_concurrent_charging: 2
+  temp_high_c: 42.0
+  temp_recover_c: 36.0
+  poll_s: 10
+circuit_breaker:
+  max_reset_attempts: 2
+  backoff_ms: 1000
+  reconnect_ms: 1000
+storage:
+  path: artifacts/weaver.db
+api:
+  host: 127.0.0.1
+  port: 8790

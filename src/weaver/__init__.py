@@ -1,1 +1,1 @@
-"""Loom single-slot visual controller."""
+"""Loom visual control and rack operations."""

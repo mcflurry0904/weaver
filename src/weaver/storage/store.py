@@ -1,0 +1,104 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+from ..clients.camera import now_ms
+from ..models import SlotSnapshot
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS slots(
+ rack TEXT, slot TEXT, data TEXT NOT NULL, PRIMARY KEY(rack,slot));
+CREATE TABLE IF NOT EXISTS racks(
+ rack TEXT PRIMARY KEY, paused INTEGER, breaker TEXT);
+CREATE TABLE IF NOT EXISTS events(
+ id INTEGER PRIMARY KEY, ts_ms INTEGER, rack_id TEXT, slot_id TEXT,
+ trace_id TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS trace_events ON events(trace_id,id);
+CREATE INDEX IF NOT EXISTS slot_events ON events(slot_id,event,id);
+"""
+
+
+class StateStore:
+    """Single-statement writes in autocommit mode, safe across async producers."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.db: aiosqlite.Connection
+
+    async def open(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = await aiosqlite.connect(self.path, isolation_level=None)
+        self.db.row_factory = aiosqlite.Row
+        await self.db.executescript(SCHEMA)
+
+    async def close(self) -> None:
+        await self.db.close()
+
+    async def healthy(self) -> bool:
+        try:
+            return bool(await self.db.execute_fetchall("SELECT 1"))
+        except (ValueError, aiosqlite.Error):
+            return False
+
+    async def save_slot(self, rack: str, s: SlotSnapshot) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO slots VALUES(?,?,?)", (rack, s.slot_id, s.model_dump_json())
+        )
+
+    async def slots(self, rack: str) -> dict[str, SlotSnapshot]:
+        rows = await self.db.execute_fetchall("SELECT slot,data FROM slots WHERE rack=?", (rack,))
+        return {r[0]: SlotSnapshot.model_validate_json(r[1]) for r in rows}
+
+    async def save_rack(self, rack: str, paused: bool, breaker: str) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO racks VALUES(?,?,?)", (rack, paused, breaker))
+
+    async def rack(self, rack: str) -> tuple[bool, str]:
+        rows = await self.db.execute_fetchall(
+            "SELECT paused,breaker FROM racks WHERE rack=?", (rack,)
+        )
+        row = next(iter(rows), None)
+        return (bool(row[0]), str(row[1])) if row else (False, "CLOSED")
+
+    async def log(
+        self, rack: str, slot: str | None, trace: str, event: str, /, **data: Any
+    ) -> None:
+        await self.db.execute(
+            "INSERT INTO events(ts_ms,rack_id,slot_id,trace_id,event,payload) VALUES(?,?,?,?,?,?)",
+            (
+                data.pop("ts_ms", now_ms()),
+                rack,
+                slot,
+                trace,
+                event,
+                json.dumps(data, allow_nan=False),
+            ),
+        )
+
+    async def traces(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.db.execute_fetchall(
+            """SELECT trace_id,rack_id,MAX(slot_id) slot_id,MIN(ts_ms) started_ms,
+        MAX(ts_ms) updated_ms,COUNT(*) event_count FROM events
+        GROUP BY trace_id,rack_id ORDER BY MAX(id) DESC LIMIT ?""",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
+
+    async def events(self, trace: str) -> list[dict[str, Any]]:
+        rows = await self.db.execute_fetchall(
+            "SELECT * FROM events WHERE trace_id=? ORDER BY id", (trace,)
+        )
+        return [dict(row) | {"payload": json.loads(row["payload"])} for row in rows]
+
+    async def latest_overlay(self, slot: str) -> tuple[str, str] | None:
+        rows = await self.db.execute_fetchall(
+            """SELECT trace_id,payload FROM events WHERE slot_id=? AND event='snapshot' ORDER BY id DESC LIMIT 1""",
+            (slot,),
+        )
+        row = next(iter(rows), None)
+        if not row:
+            return None
+        return row[0], json.loads(row[1])["file"]

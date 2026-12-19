@@ -5,9 +5,11 @@ import secrets
 from pathlib import Path
 
 import httpx
+import uvicorn
 import yaml
 from websockets.exceptions import WebSocketException
 
+from .api.app import create_app
 from .clients.camera import CameraClient
 from .clients.gateway import GatewayClient
 from .config import WeaverConfig, load_config
@@ -45,12 +47,17 @@ async def execute(command: str, config: WeaverConfig, count: int | None) -> bool
 def main() -> None:
     parser = argparse.ArgumentParser(prog="weaver")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ["validate-config", "inspect", "run-once", "run", "recalibrate"]:
+    admin = ["status", "pause", "resume", "reset-breaker"]
+    for name in ["validate-config", "inspect", "run-once", "run", "recalibrate", "serve", *admin]:
         cmd = commands.add_parser(name)
         source = cmd.add_mutually_exclusive_group()
         source.add_argument("--config", type=Path)
         source.add_argument("--preset")
-        if name in {"run", "run-once", "recalibrate"}:
+        if name == "serve":
+            cmd.add_argument("--db", type=Path)
+        if name == "reset-breaker":
+            cmd.add_argument("--reset", action="store_true")
+        if name in {"run", "run-once", "recalibrate", "status", "pause", "resume"}:
             cmd.add_argument("--slot")
         if name in {"run", "run-once"}:
             cmd.add_argument("--policy", choices=["target_grid", "feed_scroll"])
@@ -66,9 +73,24 @@ def main() -> None:
             data["slot_id"] = args.slot
         if getattr(args, "policy", None):
             data["policy"] = args.policy
+        if getattr(args, "db", None):
+            data["storage"]["path"] = args.db
         config = WeaverConfig.model_validate(data)
         if args.command == "validate-config":
             print(f"OK {config.gateway_url} {config.rack_id}/{config.slot_id}")
+        elif args.command == "serve":
+            uvicorn.run(create_app(config), host=config.api.host, port=config.api.port)
+        elif args.command in admin:
+            url = f"http://{config.api.host}:{config.api.port}/api/v1/racks/{config.rack_id}"
+            if getattr(args, "slot", None):
+                url += f"/slots/{config.slot_id}"
+            with httpx.Client(timeout=30, trust_env=False) as client:
+                if args.command == "status":
+                    result = client.get(url)
+                else:
+                    body = {"reset": args.reset} if args.command == "reset-breaker" else None
+                    result = client.post(url + "/" + args.command, json=body)
+                print(json.dumps(result.raise_for_status().json(), indent=2))
         elif not asyncio.run(execute(args.command, config, count)):
             raise SystemExit(1)
     except (

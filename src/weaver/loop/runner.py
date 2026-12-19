@@ -1,6 +1,8 @@
 import asyncio
+import math
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import TypeVar
 
 import numpy as np
@@ -9,19 +11,23 @@ from ..artifacts import Artifacts
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Busy, GatewayClient
 from ..config import WeaverConfig
-from ..models import Camera, Move, ScreenObservation, Slot, Tap
+from ..models import ActionIntent, Camera, Move, Point, ScreenObservation, Slot, Tap, Verification
 from ..policies.base import TaskPolicy
 from ..policies.web_mock_feed import FeedPolicy
 from ..policies.web_mock_target import TargetPolicy
 from ..vision.analyzer import ScreenAnalyzer
 from ..vision.calibrator import DriftCalibrator, UnsafeCalibration
-from ..vision.geometry import project
+from ..vision.geometry import homography, project
 
 T = TypeVar("T")
 
 
 class StaleFrame(RuntimeError):
     pass
+
+
+class DriftDetected(RuntimeError):
+    """Return the window to the rack before taking a calibration grant."""
 
 
 class SeeDecideActRunner:
@@ -45,6 +51,7 @@ class SeeDecideActRunner:
         self.cameras: dict[str, Camera] = {}
         self.slots: dict[str, Slot] = {}
         self.out: Artifacts
+        self.on_change: Callable[[dict[str, float]], None] | None = None
 
     async def _retry(self, operation: Callable[[], Awaitable[T]]) -> T:
         # A retry starts with observation. Never wrap an already accepted action plus verification.
@@ -90,6 +97,8 @@ class SeeDecideActRunner:
             self.out.overlay("rejected", frame.image)
             raise
         points = result.calibration.physical_mm
+        if self.on_change:
+            self.on_change(changes)
         self.out.overlay("sentry", frame.image, quad=project(np.linalg.inv(h), points))
         self.out.log(
             "CALIBRATION_DRIFT" if result.drifted else "survey",
@@ -100,6 +109,8 @@ class SeeDecideActRunner:
         )
         if not (force or result.drifted):
             return slot, False
+        if self.on_change and not force:
+            raise DriftDetected(slot.slot_id)
         if (await self.gw.slots(trace))[slot.slot_id] != slot:
             raise StaleFrame("slot changed during calibration")
         self._fresh(frame.timestamp_ms)
@@ -123,19 +134,7 @@ class SeeDecideActRunner:
         )
         return obs
 
-    async def _contact(self, slot: Slot) -> ScreenObservation | None:
-        # Optional transient evidence during the tap dwell, after a settled hover.
-        hand = self.cameras["eye_in_hand"]
-        while True:
-            frame = await self.camera.wait(hand, now_ms(), self.out.trace)
-            if frame.z_down:
-                await asyncio.sleep(self.cfg.settle_ms / 1000)
-                frame = await self.camera.wait(hand, now_ms(), self.out.trace)
-                if not frame.z_down:
-                    return None
-                return self.policy.observe(self.analyzer, frame, slot)
-
-    async def _attempt(self, slot: Slot) -> tuple[ScreenObservation, bool, bool]:
+    async def _attempt(self, slot: Slot) -> tuple[ScreenObservation, ActionIntent, Point]:
         trace = self.out.trace
         before = await self._look(slot, "before")
         self._fresh(before.timestamp_ms)
@@ -146,22 +145,12 @@ class SeeDecideActRunner:
             raise ValueError("slot changed, refusing stale intent")
         self.out.log("intent", intent=intent.model_dump(mode="json"))
         self._fresh(before.timestamp_ms)
-        tap = isinstance(intent, Tap)
-        contact = asyncio.create_task(self._contact(slot)) if tap and self.cfg.hand else None
-        try:
-            await self.gw.action(trace, intent)
-        finally:
-            if contact:
-                contact.cancel()
-                await asyncio.gather(contact, return_exceptions=True)
-        evidence = False
-        if contact and not contact.cancelled():
-            if contact.exception() is not None:
-                self.out.log("contact_unavailable", reason=str(contact.exception()))
-            elif obs := contact.result():
-                self.out.overlay("contact", obs.image, target=obs.target)
-                evidence = self.policy.verify(before, obs)
-        return before, tap, evidence
+        result = await self.gw.action(trace, intent)
+        final = result["execution"]["final_gantry_mm"]
+        cal = slot.calibration_points
+        uv = project(homography(cal.physical_mm, cal.pixel), [final])[0]
+        self.out.log("executed", final_mm=final, final_px=uv.tolist(), z_is_down=False)
+        return before, intent, (float(uv[0]), float(uv[1]))
 
     async def _watch(self) -> None:
         h = self.cal.img_to_mm
@@ -174,19 +163,35 @@ class SeeDecideActRunner:
             self.out.trace,
         ):
             self.out.log("roi_changed", changes=changes)
+            if self.on_change:
+                self.on_change(changes)
 
     async def _business(self, slot: Slot) -> tuple[bool, bool]:
         watcher = asyncio.create_task(self._watch())
         try:
-            before, tap, evidence = await self._retry(lambda: self._attempt(slot))
+            before, intent, landed = await self._retry(lambda: self._attempt(slot))
             after = await self._retry(lambda: self._look(slot, "after"))
         finally:
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
             if not watcher.cancelled() and watcher.exception():
                 self.out.log("sentry_unavailable", reason=str(watcher.exception()))
-        hit = self.policy.verify(before, after) or evidence
-        self.out.log("verified", hit=hit, contact=evidence)
+        tap = isinstance(intent, Tap)
+        verification = self.policy.verify(before, after)
+        if isinstance(verification, bool):
+            verification = Verification(verification, "policy")
+        # web_mock counts every lift, including taps outside the ring. Check the
+        # gateway-reported endpoint independently against the observed target.
+        w, h = slot.screen_resolution
+        canvas_point = (landed[0] * 360 / w, landed[1] * 800 / h)
+        if tap and verification.hit and verification.signal == "tap_counter" and before.target:
+            if math.dist(canvas_point, before.target) > 30:
+                verification = Verification(
+                    False, "outside_target", verification.roi, verification.changed_pixels
+                )
+        hit = verification.hit
+        self.out.comparison(before, after, intent, verification, canvas_point)
+        self.out.log("verified", **asdict(verification))
         if tap and self.cal.record_tap(slot.slot_id, hit):
             self.out.log("CALIBRATION_DRIFT", reason="repeated misses")
         return hit, tap
@@ -219,6 +224,14 @@ class SeeDecideActRunner:
             for task in (cycle, stop):
                 task.cancel()
             await asyncio.gather(cycle, stop, return_exceptions=True)
+
+    async def run_managed(self, trace: str, recalibrate: bool) -> bool:
+        """Use the runtime's persistent alarm subscription and supplied trace."""
+        self.out = Artifacts(self.cfg.artifacts, trace)
+        self.out.log("start", slot=self.cfg.slot_id, policy=self.cfg.policy)
+        success = await self._guarded(recalibrate)
+        self.out.log("finish", success=success)
+        return success
 
     async def run(self, count: int | None = None, *, recalibrate: bool = False) -> bool:
         self.out = Artifacts(self.cfg.artifacts, "tr_" + secrets.token_hex(12))

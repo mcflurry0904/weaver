@@ -35,8 +35,11 @@ class Rack:
         self.frame_id = 0
         self.center = (180, 400)
         self.hit = False
+        self.count = 0
+        self.exposed_down = False
         self.inject = False
         self.drop = False
+        self.miss_mm = 0.0
         self.alarm = None
         self.busy = 0
         self.verify_busy = False
@@ -140,13 +143,14 @@ class Rack:
             self.gantry = project(
                 homography(mapping.pixel, mapping.physical_mm), [intent["pixel_xy"]]
             )[0].tolist()
+            self.gantry[0] += self.miss_mm
             actual = project(homography(self.truth, rectangle((360, 800))), [self.gantry])[0]
             self.hit = not self.drop and math.dist(actual, self.center) < 18
-            if self.cfg.hand:
-                self.down = True
-                await asyncio.sleep(0.45)
-                self.down = False
-                self.hit = False
+            self.down = True
+            await asyncio.sleep(intent["dwell_ms"] / 1000)
+            self.down = False
+            if self.hit or self.miss_mm:
+                self.count += 1
         return ok(
             status="completed",
             dry_run=False,
@@ -166,9 +170,12 @@ class Rack:
                 self.stale = False
             elif not self.down:
                 self.settled.append(ts - self.last_move)
-            image = feed(self.offset) if self.cfg.policy == "feed_scroll" else grid(self.center)
-            if self.hit:
-                cv2.circle(image, self.center, 10, (38, 38, 220), -1)
+            self.exposed_down |= self.down
+            image = (
+                feed(self.offset)
+                if self.cfg.policy == "feed_scroll"
+                else grid(self.center, self.count)
+            )
             if self.cfg.hand:
                 f = CameraFrame(np.zeros((540, 960, 3), np.uint8), 1, ts, self.gantry, self.down)
                 corners = hand_projection(f, self.slot, self.cfg.hand)
@@ -296,10 +303,22 @@ async def test_expired_before_submission(rack, monkeypatch):
     assert any(e["event"] == "backoff" for e in rack.logs())
 
 
-async def test_transient_only(rack):
+async def test_persistent_counter_and_overlay(rack):
     rack.cfg.hand = load_config(preset="virtual").hand
     assert await rack.runner.run_once()
-    assert any(e.get("contact") for e in rack.logs())
+    assert not rack.exposed_down
+    assert [i["dwell_ms"] for i in rack.calls if i["type"] == "tap"] == [80]
+    assert any(e.get("signal") == "tap_counter" and e["hit"] for e in rack.logs())
+    path = next(rack.cfg.artifacts.glob("*/*verification.png"))
+    assert cv2.imread(str(path)).shape == (870, 720, 3)
+    assert not list(rack.cfg.artifacts.glob("*/*contact.png"))
+
+
+async def test_counter_change_outside_target_is_not_a_hit(rack):
+    rack.miss_mm = 11
+    assert not await rack.runner.run_once()
+    assert rack.count == 1
+    assert any(e.get("signal") == "outside_target" for e in rack.logs())
 
 
 async def test_commands_and_feed(rack):
