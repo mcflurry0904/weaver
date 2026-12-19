@@ -1,0 +1,11 @@
+# DECISIONS.md - 技术决策与踩坑记录
+
+> 每做一个关键选型（如最终选用的视觉模型、Prompt 输出格式、降级方案）或踩到环境/依赖/接口坑，按时间顺序追加记录，方便明早复盘。
+
+## 初始约定
+- 2026-12-19：全部操作在 Windows 原生 PowerShell 中执行，不使用 WSL，复用本地代理与系统环境变量。
+- 2026-12-19：若 M2 的 Colab 环节连续 3 次失败，优先保底完成 M3~M5，不阻塞整晚任务。
+## M0
+- 根目录只有 AGENT.md，已完整读取并按其中的通宵规范执行。保留原有未提交修改。
+- HF 凭据只在 Windows 用户范围可见。colab new -s 名称 --gpu T4，upload -s 名称 本地 远程，exec -s 名称 -f 文件 --timeout 秒，download -s 名称 远程 本地，stop -s 名称 后核对 status 和 sessions。
+- 两档均用 /chat/completions，messages 的 content 放 text 和可选 image_url 数据 URI，thinking.type=disabled，response_format.type=json_object。Lite 红圆小图和 Pro 文本都正确返回，分别 1499、192 token，无需试备用接口。artifacts/ark.sqlite 在发送前用事务占用一次预算，后续共用。
