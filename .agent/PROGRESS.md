@@ -7,12 +7,12 @@
 - [x] M8：AntiMutexScheduler 抗互斥调度器 + 统计单测
 - [x] M9：PowerThermalGuard 能源温控 + AlarmCircuitBreaker 熔断 + 单测
 - [x] M10：MultiSlotOrchestrator + `:8790` FastAPI + 零构建单页 Web 控制台 + `weaver serve` + 单测
-- [ ] M11：8 槽位 Mock E2E + 真实 3D 多槽位联调 + `scripts/verify_multislot.ps1` + `reports/multislot_summary.md`
+- [x] M11：8 槽位 Mock E2E + 真实 3D 多槽位联调 + `scripts/verify_multislot.ps1` + `reports/multislot_summary.md`
 
 ## 当前状态快照
 - 基线提交：c2f32e2（98 tests passed）
 - 本轮外部 API / Colab 预算：0（纯本地离线开发与验证）
-- 当前里程碑：M10 完成
+- 当前里程碑：M11 完成
 - M6 完成上游只读核对。四个 Git 工作区干净，loom-workspace 无 Git，已在本仓库记录文件摘要。
 - M6 配置覆盖与按机柜、槽位查询审计已补齐，开始全量验证。
 - M6 支持工作区端口覆盖和按机柜隔离 SQLite 审计。Ruff、mypy 通过，pytest 100 项通过。
@@ -26,3 +26,15 @@
 - M10 单文件控制台完成，含选择槽位、任务、起停、熔断确认、轨迹详情和手动刷新叠图。
 - M10 本机无头 Chrome 通过八槽显示、起停、解除熔断、任务、轨迹和 PNG 操作。1440 与 390 宽度无横向溢出。
 - M10 接入原生机柜控制台和本地浏览器交互验收。Ruff、mypy 通过，pytest 110 项通过。
+- M11 独立 Mock E2E 通过，峰值 3，24 个常规窗口，高优等待 157 ms，内部冲突 0，单槽漂移角点最大误差约 0.0354 mm，告警及温控断言通过。
+- M11 原有 all 第一次在移开横梁时网关告警退出，已清场。
+- M11 all 第二次通过，target、drift、feed 均成功。最大角点误差 0.538 mm、偏角 0.0093°，卡片位移 83.17 px。
+- M11 phase2 首次新帧超时，保留 session-9a84b16b-ced8-4157-814f-f95fc60ef1c3 供排查。
+- M11 phase2 第二次未通过，已清理进程，进入第三次。
+- M11 phase2 第三次通过，8 槽 11 轮命中（7 点击、4 上滑），Web、遥测和 PNG 均通过。
+- M11 verify_multislot.ps1 已实跑，默认和虚拟配置、Ruff、mypy、110/110、96.42% 总覆盖及 Chrome 交互均通过。
+- M11 上轮 verify_overnight.ps1 已通过，只读本机轨迹和已归档的模型评测数据。
+- M11 已更新 README、架构和验收记录，区分本轮实测和历史记录。
+- M11 上一轮离线回归脚本与新增自动打开测试均通过，111 项全绿。五个平级目录均与 M6 对照一致，四个端口无残留。
+- M11 晨报和三份 JSON 已逐项核对。最终离线复验通过，111/111，总行覆盖率 96.32%，Chrome 桌面和手机宽度操作通过。
+- M11 完成八槽联调、离线复验和一键打开控制台。Ruff、mypy 通过，pytest 111 项通过。8 槽 11 轮均命中，单槽回归全绿。

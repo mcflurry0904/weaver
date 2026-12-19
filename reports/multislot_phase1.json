@@ -1,0 +1,154 @@
+{
+  "scenario": "all",
+  "slot": "phone_01",
+  "passed": true,
+  "target_grid": [
+    {
+      "trace": "artifacts\\tr_9f2458f678af43f069d747a9",
+      "intent": {
+        "type": "tap",
+        "phone_id": "phone_01",
+        "pixel_xy": [
+          540.0,
+          1200.0
+        ],
+        "bbox_px": null,
+        "dwell_ms": 80.0
+      },
+      "verification": {
+        "trace_id": "tr_9f2458f678af43f069d747a9",
+        "ts_ms": 1797698018490,
+        "event": "verified",
+        "hit": true,
+        "signal": "tap_counter",
+        "roi": [
+          136,
+          19,
+          176,
+          43
+        ],
+        "changed_pixels": 41,
+        "shift_px": null
+      }
+    }
+  ],
+  "drift": {
+    "trace": "artifacts\\tr_c3471a1b9522dba5886eceed",
+    "intent": {
+      "type": "tap",
+      "phone_id": "phone_01",
+      "pixel_xy": [
+        537.0,
+        1200.0
+      ],
+      "bbox_px": null,
+      "dwell_ms": 80.0
+    },
+    "verification": {
+      "trace_id": "tr_c3471a1b9522dba5886eceed",
+      "ts_ms": 1797698032942,
+      "event": "verified",
+      "hit": true,
+      "signal": "tap_counter",
+      "roi": [
+        136,
+        19,
+        176,
+        43
+      ],
+      "changed_pixels": 30,
+      "shift_px": null
+    },
+    "corner_errors_mm": [
+      0.5308283080237494,
+      0.5380517151376466,
+      0.5179970278461148,
+      0.5104899591625922
+    ],
+    "max_error_mm": 0.5380517151376466,
+    "yaw_error_deg": 0.009308859312767481,
+    "auto_patch": true,
+    "gateway_after": [
+      [
+        32.7188988897742,
+        12.80730549406347
+      ],
+      [
+        104.44593570152165,
+        19.070865999576824
+      ],
+      [
+        90.52691235593645,
+        178.46428113679337
+      ],
+      [
+        18.799875544188986,
+        172.20072063128003
+      ]
+    ],
+    "injected": [
+      [
+        33.10945,
+        13.166817
+      ],
+      [
+        104.835469,
+        19.442031
+      ],
+      [
+        90.89055,
+        178.833183
+      ],
+      [
+        19.164531,
+        172.557969
+      ]
+    ],
+    "physical_after_gateway_put": [
+      [
+        32.718899,
+        12.807305
+      ],
+      [
+        104.445936,
+        19.070866
+      ],
+      [
+        90.526912,
+        178.464281
+      ],
+      [
+        18.799876,
+        172.200721
+      ]
+    ]
+  },
+  "feed_scroll": [
+    {
+      "trace": "artifacts\\tr_a4a630f3eb216e7a65c22465",
+      "intent": {
+        "type": "swipe",
+        "phone_id": "phone_01",
+        "start_px": [
+          648.0,
+          1560.0
+        ],
+        "end_px": [
+          648.0,
+          840.0
+        ],
+        "duration_ms": null
+      },
+      "verification": {
+        "trace_id": "tr_a4a630f3eb216e7a65c22465",
+        "ts_ms": 1797698037969,
+        "event": "verified",
+        "hit": true,
+        "signal": "card_phase",
+        "roi": null,
+        "changed_pixels": 0,
+        "shift_px": 83.16666666666667
+      }
+    }
+  ]
+}

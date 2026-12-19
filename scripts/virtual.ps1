@@ -12,6 +12,8 @@ $server=(Get-Command loom-gateway).Source
 $log=New-Item -ItemType Directory -Force -Path "$root/artifacts/session-$([guid]::NewGuid())"
 $started=@()
 $previous=$env:PYTHONDONTWRITEBYTECODE
+$previousGateway=$env:LOOM_GATEWAY_URL
+$previousPort=$env:WEAVER_API_PORT
 function Start-LoomService($file,$arguments,$name,$directory) {
     $p=Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $directory -PassThru -WindowStyle Hidden -RedirectStandardError "$log/$name.err" -RedirectStandardOutput "$log/$name.log"
     $script:started=@($p)+$script:started
@@ -29,14 +31,20 @@ function Wait-LoomService($process,$url) {
 Push-Location $root
 try {
     $env:PYTHONDONTWRITEBYTECODE="1"
+    # 本脚本只操作本次启动的本地服务，不继承工作区里其他机柜的地址。
+    $env:LOOM_GATEWAY_URL="http://127.0.0.1:8760"
+    $env:WEAVER_API_PORT="8790"
     if ($Scenario -eq "brain" -and !$Headless) {throw "请添加 -Headless"}
     $ports=@(8760,8761,8770)
     $stageArgs="serve --config ../config/virtual_rack.yaml"
     if ($Scenario -eq "phase2") {
         $ports+=8790
-        $stageArgs="serve --preset matrix_8"
+        & $python scripts/acceptance_phase2.py stage $log.FullName
+        if ($LASTEXITCODE -ne 0) {throw "生成八槽配置失败"}
+        $stageArgs="serve --config `"$log/stage.yaml`""
     }
-    if (Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue) {
+    $listeners=[System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    if ($listeners | Where-Object { $_.Port -in $ports }) {
         throw "Ports $ports must be free for this isolated session"
     }
     if (!(Test-Path "$sim/frontend/dist/index.html")) {throw "Missing frontend/dist/index.html"}
@@ -49,9 +57,11 @@ try {
         $chrome=(Resolve-Path "$env:ProgramFiles/Google/Chrome/Application/chrome.exe").Path
         $profile="$root/artifacts/renderer-profile"
         if ($Scenario -eq "brain") {$profile="$log/renderer"}
-        $browserArgs=@("--headless=new","--window-size=800,600","--no-first-run","--no-default-browser-check","--disable-background-networking","--user-data-dir=`"$profile`"")
-        if ($Scenario -eq "brain") {$browserArgs+=@("--remote-debugging-port=0","--disable-extensions","--disable-sync","--disable-component-update","--disable-background-timer-throttling","--disable-renderer-backgrounding")}
-        $null=Start-LoomService $chrome ($browserArgs+@($url)) "renderer" $root
+        $browserArgs=@("--headless=new","--window-size=480,320","--no-first-run","--no-default-browser-check","--disable-background-networking","--user-data-dir=`"$profile`"")
+        if ($Scenario -eq "brain") {$browserArgs+="--remote-debugging-port=0"}
+        $browserArgs+=@("--disable-extensions","--disable-sync","--disable-component-update")
+        $renderer=Start-LoomService $chrome ($browserArgs+@($url)) "renderer" $root
+        if ($Scenario -ne "phase2" -and !$renderer.HasExited) {$renderer.PriorityClass="BelowNormal"}
     } else {
         Start-Process $url
     }
@@ -69,7 +79,7 @@ try {
         & $python scripts/acceptance_phase2.py prepare $log.FullName
         if ($LASTEXITCODE -ne 0) {throw "Matrix setup failed. Check $log"}
         $weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
-        $null=Start-LoomService $weaver "serve --preset virtual --db `"$log/weaver.db`"" "weaver" $root
+        $null=Start-LoomService $weaver "serve --config `"$log/matrix.yaml`" --db `"$log/weaver.db`"" "weaver" $root
         & $python scripts/acceptance_phase2.py verify $log.FullName
     } elseif ($Scenario -eq "brain") {
         & $python scripts/brain_cases.py $log.FullName $Case
@@ -82,5 +92,7 @@ try {
         if (!$p.HasExited) {taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null}
     }
     $env:PYTHONDONTWRITEBYTECODE=$previous
+    $env:LOOM_GATEWAY_URL=$previousGateway
+    $env:WEAVER_API_PORT=$previousPort
     Pop-Location
 }

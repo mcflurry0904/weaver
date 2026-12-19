@@ -262,3 +262,31 @@ def test_serve_port_override(monkeypatch, args, port):
     monkeypatch.setattr(sys, "argv", ["weaver", "serve", "--preset", "virtual", *args])
     main()
     assert seen == [port]
+
+
+async def test_console_opens_only_after_binding(tmp_path, monkeypatch):
+    import uvicorn
+
+    from weaver.cli import ConsoleServer
+
+    cfg = WeaverConfig(gateway_url="http://127.0.0.1:1", storage={"path": tmp_path / "web.db"})
+    server = ConsoleServer(
+        uvicorn.Config(create_app(cfg), host="127.0.0.1", port=0, log_level="error")
+    )
+    opened = []
+
+    def browser(url):
+        assert server.started
+        opened.append(httpx.get(url, trust_env=False, timeout=5).status_code)
+        return True
+
+    monkeypatch.setattr("weaver.cli.webbrowser.open", browser)
+    service = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(10):
+            while not opened and not service.done():
+                await asyncio.sleep(0.02)
+        assert opened == [200]
+    finally:
+        server.should_exit = True
+        await service

@@ -1,0 +1,62 @@
+{
+  "peak": 3,
+  "web": 200,
+  "preempt": true,
+  "drift_max_mm": 0.035400387322605045,
+  "charge_sequence_pct": [
+    30,
+    79,
+    80
+  ],
+  "thermal_sequence_c": [
+    42,
+    37,
+    36
+  ],
+  "reconnect": true,
+  "automatic_resets": 3,
+  "circuit_after_failures": "CIRCUIT_OPEN",
+  "released": "CLOSED",
+  "overlay": "image/png",
+  "switches_ms": [
+    5.594874239594043,
+    4.050376022262503,
+    5.156121496794489,
+    4.504694671146242,
+    4.8522260028739845,
+    4.387725601565934,
+    5.803105062681255,
+    7.646916195439648,
+    6.376411695299108,
+    6.39315909103473
+  ],
+  "normal": 24,
+  "bursts": [
+    4,
+    2,
+    3,
+    2,
+    3,
+    4,
+    2,
+    3,
+    1
+  ],
+  "high_wait_ms": 218.0,
+  "collisions": 0,
+  "patches": [
+    "phone_01"
+  ],
+  "max_charging": 2,
+  "resets": 4,
+  "completed": {
+    "phone_01": 4,
+    "phone_02": 4,
+    "phone_03": 2,
+    "phone_04": 2,
+    "phone_05": 3,
+    "phone_06": 3,
+    "phone_07": 5,
+    "phone_08": 2
+  }
+}

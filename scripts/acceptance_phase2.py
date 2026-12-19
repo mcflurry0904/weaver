@@ -1,4 +1,4 @@
-"""External matrix setup and black-box verification via the local management API."""
+"""准备八槽台面，通过本机管理接口检查每轮动作和叠图。"""
 
 import json
 import sys
@@ -6,13 +6,29 @@ import time
 from pathlib import Path
 
 import httpx
+import yaml
 from acceptance import GW, require, send
 
 SLOTS = [f"phone_{n:02}" for n in range(1, 9)]
 RACK = "/api/v1/racks/rack_01"
 
 
-def prepare():
+def stage_config(folder):
+    # 降低同时读回两路 WebGL 画面的频率，分辨率、视场角和槽位保持原值。
+    config = Path("../virtual-loom-3d/config")
+    data = yaml.safe_load((config / "presets/matrix_8.yaml").read_text(encoding="utf8"))
+    data["machine_config"] = str((config / "machine.yaml").resolve())
+    data["cameras"]["sentry"]["fps"] = 2
+    data["cameras"]["hand"]["fps"] = 4
+    (folder / "stage.yaml").write_text(yaml.safe_dump(data), encoding="utf8")
+
+
+def prepare(folder):
+    # 八槽无头渲染与网关共享本机资源。保持严格新帧和两秒坐标门禁。
+    preset = Path("config/presets/virtual.yaml")
+    cfg = yaml.safe_load(preset.read_text(encoding="utf8"))
+    cfg.update(frame_timeout_s=25, max_age_ms=2000, poll_ms=75)
+    (folder / "matrix.yaml").write_text(yaml.safe_dump(cfg), encoding="utf8")
     slots = httpx.get(GW + "/slots", trust_env=False).raise_for_status().json()["slots"]
     require(sorted(s["slot_id"] for s in slots) == SLOTS, "expected matrix_8")
     for k in SLOTS:
@@ -27,7 +43,7 @@ def verify(client, out):
     def events(trace):
         return get("/api/v1/traces/" + trace)["events"]
 
-    def wait_for(fn, seconds=50):
+    def wait_for(fn, seconds=120):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:
@@ -36,12 +52,16 @@ def verify(client, out):
                     return value
             except httpx.ConnectError:
                 pass
-            time.sleep(0.2)
+            time.sleep(0.6)
         raise RuntimeError(f"timeout in {out}")
 
     wait_for(lambda: get("/health")["healthy"])
     require(len(get(RACK + "/slots")) == 8, "missing slots")
-    report = dict(health=get("/health"), slots=8, actions=[])
+    page = client.get("/").raise_for_status()
+    require("槽位监控" in page.text and "text/html" in page.headers["content-type"], "控制台未就绪")
+    report = dict(
+        health=get("/health"), web=page.status_code, slots=len(get(RACK + "/slots")), actions=[]
+    )
 
     def check(trace):
         rows = wait_for(lambda: finished(events(trace)))
@@ -66,7 +86,16 @@ def verify(client, out):
         latest = client.get(f"/api/v1/slots/{k}/latest-overlay.png").raise_for_status()
         require(latest.content.startswith(b"\x89PNG"), "bad latest overlay")
         (out / f"{k}-{trace}.png").write_bytes(png.content)
-        report["actions"].append(dict(slot=k, trace=trace, action=action, **meta["payload"]))
+        report["actions"].append(
+            dict(
+                slot=k,
+                trace=trace,
+                action=action,
+                png_bytes=len(png.content),
+                latest_status=latest.status_code,
+                **meta["payload"],
+            )
+        )
         print(k, trace, action, meta["payload"]["priority"], "verified", flush=True)
 
     def finished(rows):
@@ -86,7 +115,7 @@ def verify(client, out):
                 result[t["trace_id"]] = t["slot_id"]
         return list(reversed(result)) if len(set(result.values())) >= 2 else None
 
-    traces = wait_for(scheduled, 120)
+    traces = wait_for(scheduled, 210)
     for trace in traces[:-1]:
         check(trace)
     scheduled_slots = {events(trace)[0]["slot_id"] for trace in traces}
@@ -99,8 +128,9 @@ def verify(client, out):
             injected.append(r.json()["trace_id"])
     for trace in [traces[-1], *injected]:
         check(trace)
-    report["rack"] = client.post(RACK + "/pause").raise_for_status().json()
+    client.post(RACK + "/pause").raise_for_status()
     wait_for(lambda: not get(RACK)["running"])
+    report["rack"] = get(RACK)
     report["states"] = get(RACK + "/slots")
     require(all(s["completed"] for s in report["states"]), "incomplete slot")
     require(
@@ -116,8 +146,10 @@ def verify(client, out):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "prepare":
-        prepare()
+    if sys.argv[1] == "stage":
+        stage_config(Path(sys.argv[2]))
+    elif sys.argv[1] == "prepare":
+        prepare(Path(sys.argv[2]))
     else:
         with httpx.Client(base_url="http://127.0.0.1:8790", trust_env=False, timeout=10) as client:
             verify(client, Path(sys.argv[2]))

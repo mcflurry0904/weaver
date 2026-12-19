@@ -19,6 +19,26 @@ weaver validate-config --preset virtual
 
 安装好依赖后，测试只用合成图像和本机临时 HTTP/WS 服务。无需启动上游、浏览器、硬件或 API Key。
 
+## 打开多槽控制台
+
+已准备好本机虚拟网关、八槽台面和渲染页面时，在仓库根目录运行这一行。
+
+```powershell
+.\.venv\Scripts\weaver.exe serve --preset virtual --open
+```
+
+浏览器会在服务开始监听后打开 [本机控制台](http://127.0.0.1:8790/)。这条命令只启动 Weaver。它会自动连接网关并开始调度，按 Ctrl+C 退出。使用前请确认 `LOOM_GATEWAY_URL` 指向预期机柜。管理端口按 `serve --port`、`WEAVER_API_PORT`、YAML 的顺序取值。去掉 `--open` 可继续使用原来的无界面启动方式。
+
+首页由 FastAPI 直接返回一个 HTML 文件，内含原生 CSS 和 JS，不需要 Node、构建工具或 CDN。可查看队列、电量、温度和最近轨迹，暂停或恢复整柜及单槽，下发一次任务，刷新叠图，确认现场安全后解除熔断。管理面无登录认证，只在可信本机使用。
+
+本机已安装开发依赖和 Chrome 时，可用以下命令离线验证调度、管理 API 和浏览器交互。该脚本使用临时模拟服务，结束后不保留监听端口。
+
+```powershell
+.\scripts\verify_multislot.ps1
+```
+
+查看[本轮报告](reports/multislot_summary.md)和[控制台截图](reports/multislot_console.png)。
+
 ## Phase 2 多槽服务
 
 已准备好下节所列虚拟栈依赖时，一条命令启动 matrix_8、网关、Chrome 和本机管理服务。额外需要空闲端口 8790。
@@ -100,6 +120,6 @@ weaver recalibrate --preset virtual --slot phone_01
 | no actionable target | 核对策略、悬停偏移、视野和 before.png。黑边是投影到相机视野外的区域。 |
 | UNVERIFIED | 检查 verification.png 的目标框、落点和放大的计数区域，或卡片标题框。核对悬停视野、遮挡和模式。 |
 | RACK_BUSY | 查看 backoff 和 active_trace_id，排查其他控制者。重试有上限。 |
-| hardware.alarm、RACK_ALARMED 或 WS_LOST | 用 trace_id 和 alarm_trace_id 对照网关日志。确认设备安全后由操作员处理，重新启动 Weaver。不会自动复位。 |
+| hardware.alarm、RACK_ALARMED 或 WS_LOST | 用 trace_id 和 alarm_trace_id 对照网关日志。单槽命令停止，需人工检查。serve 遇到告警会按预算受控复位，连接中断则冻结到重连核验通过。 |
 
 详见 [架构](docs/ARCHITECTURE.md)、[视觉标定](docs/VISION_AND_CALIBRATION.md) 和 [里程碑](docs/DEV_PLAN.md)。

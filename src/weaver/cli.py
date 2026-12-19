@@ -2,6 +2,8 @@ import argparse
 import asyncio
 import json
 import secrets
+import socket
+import webbrowser
 from pathlib import Path
 
 import httpx
@@ -14,6 +16,23 @@ from .clients.camera import CameraClient
 from .clients.gateway import GatewayClient
 from .config import WeaverConfig, load_config
 from .loop.runner import SeeDecideActRunner
+
+
+class ConsoleServer(uvicorn.Server):
+    """服务真正开始监听后才打开本地控制台。"""
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        if self.started:
+            host = self.config.host
+            if host in ("0.0.0.0", "::"):
+                host = "127.0.0.1" if host == "0.0.0.0" else "::1"
+            if ":" in host:
+                host = f"[{host}]"
+            port = self.servers[0].sockets[0].getsockname()[1]
+            url = f"http://{host}:{port}/"
+            print("控制台", url, flush=True)
+            await asyncio.to_thread(webbrowser.open, url)
 
 
 async def execute(command: str, config: WeaverConfig, count: int | None) -> bool:
@@ -55,6 +74,7 @@ def main() -> None:
         source.add_argument("--preset")
         if name == "serve":
             cmd.add_argument("--db", type=Path)
+            cmd.add_argument("--open", action="store_true", help="服务就绪后打开 Web 控制台")
             cmd.add_argument("--port", type=int, help="本机管理端口")
         if name == "reset-breaker":
             cmd.add_argument("--reset", action="store_true")
@@ -82,7 +102,11 @@ def main() -> None:
         if args.command == "validate-config":
             print(f"OK {config.gateway_url} {config.rack_id}/{config.slot_id}")
         elif args.command == "serve":
-            uvicorn.run(create_app(config), host=config.api.host, port=config.api.port)
+            app = create_app(config)
+            if args.open:
+                ConsoleServer(uvicorn.Config(app, host=config.api.host, port=config.api.port)).run()
+            else:
+                uvicorn.run(app, host=config.api.host, port=config.api.port)
         elif args.command in admin:
             url = f"http://{config.api.host}:{config.api.port}/api/v1/racks/{config.rack_id}"
             if getattr(args, "slot", None):

@@ -10,13 +10,13 @@
 2. 同 rack_id 共用进程内 asyncio.Lock，单个原子窗口执行一次观察、决策、动作和验证，或一次标定。CRITICAL 冻结业务队列并独占同一把锁。HIGH 的管理任务、哨兵差分与纠偏任务在当前窗口结束后优先于 NORMAL，同优先级按入队顺序。高优单次任务不扩充常规活跃集合。
 3. 切换槽位等待至少 `max(switch_floor_ms, 1000 × 槽中心距离 / rapid_mm_s) + 1` 毫秒，再加可复现三角分布抖动。等待期间队头变化会重新评估目标。这个距离是槽中心之间的估算值。真实运动仍由网关规划。
 4. 队列中仅有任务类型、策略、槽号、入队时间与 trace。派发时超过 max_intent_age_ms 的请求记为 expired。每次授权均重新取景决策，发出前使用 max_age_ms 与 max_intent_age_ms 的较小值检查图像。网关忙仍按 Phase 1 有界重拍。
-5. 业务期间共享 Tier 0 差分基线，跳过遮挡，其他槽位的变化可生成去重 HIGH 请求。若测得漂移，释放当前窗口后单独排队测量、校验并 PATCH。成功后再申请一次新的业务观察，失败则冷却后重试标定，连续失败默认 3 次隔离为 FAULTED。
+5. 业务期间共享 Tier 0 差分基线，跳过遮挡，其他槽位的变化可生成去重 HIGH 请求。若测得漂移，释放当前窗口后单独排队测量、校验并 PATCH。成功后再申请一次新的业务观察，失败则冷却后重试标定，连续失败默认 3 次隔离为 FAULTED。纠偏后的业务重试若再次漂移，直接隔离该槽，其他槽位继续执行。
 
 ### 网关与守护
 
 接口前缀为 `/api/v1/racks/{rack_id}`。GET /power 的 slots 以槽号为键，值含 charging、battery_pct、temp_c、fan_rpm。PATCH /power/{slot_id} 发送 `{"charging":true}` 或 false，返回 trace_id、slot_id 和平铺读数。WS 的 power.telemetry 在 payload.slots 提供同构映射。启动先读 REST，WS 静默时每 poll_s 秒回读。404、405、501 禁用不支持的电源操作，继续消费可用遥测。
 
-电量不高于 30% 加入需求集合，达到 80% 移出。需求按电量升序申请最多两个名额，先停再开，每次回包后重新计算。达到 42°C 时停充且禁止该槽运动，降到 36°C 后重新评估。电源通道独立于机械臂，熔断期间停止控制写入。
+电量不高于 30% 加入需求集合，达到 80% 移出。同柜默认同时充电最多两台。已启充的槽位保留名额，空位按候充电量从低到高分配，先停再开，每次回包后重新计算。部分遥测只更新上报的字段。达到 42°C 时停充且禁止该槽运动，降到 36°C 后重新评估。电源通道独立于机械臂，熔断期间停止控制写入。
 
 hardware.alarm 携带 source、reason、estop_triggered。action.rejected 携带 code、reason。当前网关通过 GET /status 提供运行状态，无 rack.status 推送。POST /estop 接受 reason，POST /reset 接受 home。两者返回 trace_id、rack_id、driver、state、gantry_mm、z_is_down、active_trace_id、last_alarm。WS 硬件告警或 REST RACK_ALARMED 锁存后暂停动作，按指数退避执行有限次 home=false 复位。只有状态空闲、压头抬起且复位期间没有新告警才能解锁。用尽次数或重启发现未完成的恢复时保持 CIRCUIT_OPEN。
 
@@ -24,8 +24,13 @@ hardware.alarm 携带 source、reason、estop_triggered。action.rejected 携带
 
 SQLite WAL 的 racks、slots 保存最新快照，events 按 trace_id 索引调度、网关事件、运动、视觉、充电和复位记录。视觉事件从每轮 JSONL 汇入，原时间戳保留。纠偏 dispatch 的 parent_trace_id 和 retry.queued 的 retry_trace_id 串联多轮操作。队列仅在内存中存在，重启不重放历史动作。
 
+管理面和控制台共用同一 FastAPI 进程。`GET /` 返回随包发布的 `api/console.html`，页面只请求同源接口，不保存动作坐标。服务设置内容安全策略并拒绝跨源浏览器写入。查询轨迹和图片先限定当前机柜，再查 SQLite 登记和文件路径。这些检查无法替代身份认证，默认只监听回环地址。
+
+`weaver serve --open` 在绑定成功后按实际监听地址打开浏览器。显式 `--port` 覆盖 `WEAVER_API_PORT`，环境变量覆盖 YAML。`LOOM_GATEWAY_URL` 可覆盖上游网关地址。独立 3D 验收脚本仅在本次会话内指定回环地址和固定端口，若发现端口占用就退出。
+
 | 方法 | 本机路径 | 用途 |
 | --- | --- | --- |
+| GET | / | 单文件 Web 控制台 |
 | GET | /health、/api/v1/racks、/api/v1/racks/{rack_id} | 健康、机柜连接、活跃集合、队列与熔断 |
 | GET | /api/v1/racks/{rack_id}/slots、其下的 /{slot_id} | FSM、失败计数、电量温度和最近 trace |
 | POST | 机柜或单槽路径下的 /pause、/resume | 人工暂停与恢复 |

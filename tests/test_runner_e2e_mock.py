@@ -338,3 +338,4 @@ def test_cli(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["weaver", "run", "--count", "0"])
     with pytest.raises(SystemExit):
         main()
+    assert "--count must be positive" in capsys.readouterr().err

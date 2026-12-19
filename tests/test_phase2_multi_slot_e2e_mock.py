@@ -189,6 +189,8 @@ async def test_matrix(slot, tmp_path):
 
 async def exercise(m, rt, api):
     await wait(lambda: rt.current and m.occupied)
+    console = await api.get("/")
+    assert console.status_code == 200 and "槽位监控" in console.text
     first = rt.current
     k = next(k for k in KEYS[::2] if k != first.slot_id)
     m.physical[k] = rotated(m.matrix[k])
@@ -205,6 +207,10 @@ async def exercise(m, rt, api):
     a, b, c = KEYS[:3]
     await m.emit()
     await wait(lambda: m.power[c]["charging"] and m.power[b]["charging"])
+    m.power[c]["battery_pct"] = 79
+    await m.emit()
+    await wait(lambda: rt.slots[c].data.battery_pct == 79)
+    assert m.power[c]["charging"] and not m.power[a]["charging"]
     m.power[c]["battery_pct"] = 80
     await m.emit()
     await wait(lambda: m.power[a]["charging"] and not m.power[c]["charging"])
@@ -212,6 +218,10 @@ async def exercise(m, rt, api):
     await m.emit()
     await wait(lambda: rt.slots[b].data.hot and not m.power[b]["charging"])
     assert (await api.get(BASE + "/slots/" + b)).json()["state"] == "THERMAL_THROTTLE"
+    m.power[b]["temp_c"] = 37
+    await m.emit()
+    await wait(lambda: rt.slots[b].data.temp_c == 37)
+    assert rt.slots[b].data.hot and not m.power[b]["charging"]
     m.power[b]["temp_c"] = 36
     await m.emit()
     await wait(lambda: not rt.slots[b].blocked and m.power[b]["charging"])
@@ -219,9 +229,9 @@ async def exercise(m, rt, api):
     await api.post(BASE + "/pause")
     await wait(lambda: rt.current is None)
     assert len((await api.get(BASE + "/slots")).json()) == 8
-    assert (await api.get("/api/v1/slots/" + k + "/latest-overlay.png")).content.startswith(
-        b"\x89PNG"
-    )
+    overlay = await api.get("/api/v1/slots/" + k + "/latest-overlay.png")
+    assert overlay.headers["content-type"] == "image/png"
+    assert overlay.content.startswith(b"\x89PNG")
     info = (await api.get("/api/v1/traces/" + high)).json()["events"]
     assert any(e["event"] == "drift" for e in info)
     dispatch = [
@@ -236,7 +246,12 @@ async def exercise(m, rt, api):
     peak = max(len(e["payload"]["active"]) for e in dispatch)
     normal = [e["slot_id"] for e in dispatch if e["payload"]["priority"] == "NORMAL"]
     bursts = [len(list(g)) for _, g in groupby(normal)]
-    assert peak <= 3 and max(bursts) >= 2 and m.max_charging == 2 and not m.collisions
+    assert 2 <= peak <= 3 and 2 <= max(bursts) <= 4 and m.max_charging == 2 and not m.collisions
+    assert {i["type"] for i in m.calls} >= {"tap", "swipe"}
+    drift_error = float(
+        max(np.linalg.norm(m.physical[k] - m.matrix[k].calibration_points.physical_mm, axis=1))
+    )
+    assert drift_error < 1
     old = m.ws
     await old.close()
     await wait(lambda: m.ws != old and rt.connected)
@@ -250,7 +265,9 @@ async def exercise(m, rt, api):
     before = len(m.calls)
     await asyncio.sleep(0.12)
     assert before == len(m.calls) and m.resets == 3 and rt.arb.frozen
-    assert (await api.get(BASE)).json()["breaker"] == "CIRCUIT_OPEN"
+    automatic_resets = m.resets
+    circuit = (await api.get(BASE)).json()["breaker"]
+    assert circuit == "CIRCUIT_OPEN"
     assert (await api.post(BASE + "/slots/" + a + "/tasks", json={})).status_code == 409
     m.reset_failure = False
     await api.post(BASE + "/pause")
@@ -261,6 +278,19 @@ async def exercise(m, rt, api):
         json.dumps(
             dict(
                 peak=peak,
+                web=console.status_code,
+                preempt=dispatch[1]["payload"]["preempt"],
+                drift_max_mm=drift_error,
+                charge_sequence_pct=[30, 79, 80],
+                thermal_sequence_c=[42, 37, 36],
+                reconnect=m.ws != old,
+                automatic_resets=automatic_resets,
+                circuit_after_failures=circuit,
+                released=rt.breaker.state,
+                overlay=overlay.headers["content-type"],
+                switches_ms=[
+                    e["payload"]["switch_ms"] for e in dispatch if e["payload"]["switch_ms"] > 0
+                ],
                 normal=len(normal),
                 bursts=bursts,
                 high_wait_ms=dispatch[1]["payload"]["wait_ms"],
