@@ -1,7 +1,7 @@
 # Run from a prepared Windows checkout. Only processes started here are stopped.
 param([switch]$Headless, [ValidateRange(1,1000)][int]$Count=1,
-      [ValidateSet("target","drift","feed","all","phase2")][string]$Scenario="target",
-      [string]$Slot="phone_01")
+      [ValidateSet("target","drift","feed","all","phase2","brain")][string]$Scenario="target",
+      [string]$Slot="phone_01", [ValidateSet("normal","feed","popup","drift","all")][string]$Case="all")
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $sim=(Resolve-Path "$root/../virtual-loom-3d").Path
@@ -29,6 +29,7 @@ function Wait-LoomService($process,$url) {
 Push-Location $root
 try {
     $env:PYTHONDONTWRITEBYTECODE="1"
+    if ($Scenario -eq "brain" -and !$Headless) {throw "请添加 -Headless"}
     $ports=@(8760,8761,8770)
     $stageArgs="serve --config ../config/virtual_rack.yaml"
     if ($Scenario -eq "phase2") {
@@ -46,7 +47,11 @@ try {
     $url="http://127.0.0.1:8770/"
     if ($Headless) {
         $chrome=(Resolve-Path "$env:ProgramFiles/Google/Chrome/Application/chrome.exe").Path
-        $null=Start-LoomService $chrome @("--headless=new","--window-size=800,600","--no-first-run","--no-default-browser-check","--disable-background-networking","--user-data-dir=`"$root/artifacts/renderer-profile`"",$url) "renderer" $root
+        $profile="$root/artifacts/renderer-profile"
+        if ($Scenario -eq "brain") {$profile="$log/renderer"}
+        $browserArgs=@("--headless=new","--window-size=800,600","--no-first-run","--no-default-browser-check","--disable-background-networking","--user-data-dir=`"$profile`"")
+        if ($Scenario -eq "brain") {$browserArgs+=@("--remote-debugging-port=0","--disable-extensions","--disable-sync","--disable-component-update","--disable-background-timer-throttling","--disable-renderer-backgrounding")}
+        $null=Start-LoomService $chrome ($browserArgs+@($url)) "renderer" $root
     } else {
         Start-Process $url
     }
@@ -66,6 +71,8 @@ try {
         $weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
         $null=Start-LoomService $weaver "serve --preset virtual --db `"$log/weaver.db`"" "weaver" $root
         & $python scripts/acceptance_phase2.py verify $log.FullName
+    } elseif ($Scenario -eq "brain") {
+        & $python scripts/brain_cases.py $log.FullName $Case
     } else {
         & $python scripts/acceptance.py $Scenario.ToLowerInvariant() $log.FullName $Slot $Count
     }

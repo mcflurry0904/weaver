@@ -163,3 +163,17 @@ def test_reject(slot):
     for frame in [table(q, y=100), table()]:
         with pytest.raises(UnsafeCalibration):
             DriftCalibrator(WeaverConfig()).initialize(frame, [slot])
+
+
+def test_bright_tray_keeps_all_geometry_checks(slot):
+    truth = rotated(slot)
+    frame = table(truth)
+    frame.image[frame.image == 0] = 230
+    cal = DriftCalibrator(config())
+    measured = cal.measure(frame, slot)
+    assert measured.drifted
+    assert np.allclose(measured.calibration.physical_mm, truth, atol=0.5)
+    bad = table(truth * 0.8)
+    bad.image[bad.image == 0] = 230
+    with pytest.raises(UnsafeCalibration):
+        cal.measure(bad, slot)

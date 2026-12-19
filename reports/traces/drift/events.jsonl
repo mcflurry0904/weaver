@@ -1,0 +1,57 @@
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694176712, "event": "start", "slot": "phone_01", "policy": "target_grid", "count": 2}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694176724, "event": "state", "state": "Decide", "step": 0, "attempt": 0, "goal": "target_grid", "count": 2}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694177817, "event": "model", "number": 32, "model": "doubao-seed-2-1-pro-260915", "role": "Plan", "prompt": "把任务拆成 2 步。任务为逐次点击圆靶。每步只能选 tap 或 swipe，返回 {\"steps\":[\"动作名\",...]}。", "answer": {"steps": ["tap", "tap"]}, "status": 200, "tokens": 224, "ms": 1019.6878999995533}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694177838, "event": "state", "state": "Observe", "step": 1, "attempt": 1}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694179706, "event": "snapshot", "stage": "sentry", "file": "01-sentry.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694179706, "event": "survey", "frame_id": 47, "delta_mm": 0.2886784738455649, "yaw_deg": 0.0, "changes": {}}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694181179, "event": "snapshot", "stage": "observe", "file": "02-observe.png", "target": [179.0, 399.0], "cards": [453.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694181180, "event": "hand", "stage": "observe", "frame_id": 85, "ts_frame": 1797694181121, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694181198, "event": "snapshot", "stage": "raw-observe", "file": "03-raw-observe.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694181198, "event": "view", "step": 1, "attempt": 1, "stage": "observe", "target": [179.0, 398.0], "cards": [453.0], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694181200, "event": "state", "state": "Decide", "step": 1, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182588, "event": "model", "number": 33, "model": "doubao-seed-2-1-lite-260915", "role": "Page", "prompt": "识别屏幕，白色网格中心有浅色圆环（可无十字）是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {\"page\":\"类别\"}。", "answer": {"page": "target"}, "status": 200, "tokens": 1501, "ms": 1317.823799996404}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182845, "event": "snapshot", "stage": "before", "file": "04-before.png", "target": [179.0, 399.0], "cards": [453.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182846, "event": "hand", "stage": "before", "frame_id": 107, "ts_frame": 1797694182799, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182858, "event": "snapshot", "stage": "raw-before", "file": "05-raw-before.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182859, "event": "view", "step": 1, "attempt": 1, "stage": "before", "target": [179.0, 398.0], "cards": [453.0], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182860, "event": "state", "state": "Act", "step": 1, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694182864, "event": "intent", "intent": {"type": "tap", "phone_id": "phone_01", "pixel_xy": [537.0, 1194.0], "bbox_px": null, "dwell_ms": 80.0}}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183154, "event": "executed", "final_mm": [56.368295546135, 98.86209492076516], "final_px": [545.5244331920251, 1182.9314238114775], "z_is_down": false}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183154, "event": "motion", "step": 1, "kind": "tap", "ms": 298.3236999862129, "canvas": [181.84147773067502, 394.31047460382587]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183154, "event": "state", "state": "Verify", "step": 1, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183564, "event": "snapshot", "stage": "after", "file": "06-after.png", "target": [179.0, 399.0], "cards": [453.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183564, "event": "hand", "stage": "after", "frame_id": 117, "ts_frame": 1797694183521, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183582, "event": "snapshot", "stage": "raw-after", "file": "07-raw-after.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694183583, "event": "view", "step": 1, "attempt": 1, "stage": "after", "target": [179.0, 398.0], "cards": [453.0], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694185656, "event": "model", "number": 34, "model": "doubao-seed-2-1-lite-260915", "role": "Change", "prompt": "前后两张截图，判断屏幕上方 taps 后面的计数数字是否变化，即使只变化一位也算变化。返回 {\"changed\":布尔值}。", "answer": {"changed": true}, "status": 200, "tokens": 2838, "ms": 2000.1864000078058}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694185659, "event": "verified", "hit": true, "signal": "tap_counter", "roi": [295, 42, 340, 68], "changed_pixels": 27, "shift_px": null, "changed": true, "kind": "tap", "step": 1}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694185659, "event": "completed", "step": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694185679, "event": "injected", "case": "drift"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694186092, "event": "state", "state": "Observe", "step": 2, "attempt": 1}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694187902, "event": "snapshot", "stage": "sentry", "file": "08-sentry.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694187903, "event": "CALIBRATION_DRIFT", "frame_id": 125, "delta_mm": 7.113968413335134, "yaw_deg": 5.01164221157245, "changes": {"phone_01": 19.839277777777777}}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694187928, "event": "patched", "slot": "phone_01", "physical_mm": [[32.78511016071608, 12.849775746895403], [104.50985185108559, 19.139563457921113], [90.53254582658403, 178.52787832540892], [18.807804136214507, 172.23809061438322]]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694187930, "event": "state", "state": "Recover", "step": 2, "attempt": 1, "reason": "drift", "action": "calibrated"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694189372, "event": "snapshot", "stage": "observe", "file": "09-observe.png", "target": [179.0, 399.0], "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694189376, "event": "hand", "stage": "observe", "frame_id": 195, "ts_frame": 1797694189278, "gantry": [86.659, 57.689]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694189386, "event": "snapshot", "stage": "raw-observe", "file": "10-raw-observe.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694189390, "event": "view", "step": 2, "attempt": 1, "stage": "observe", "target": [179.0, 398.0], "cards": [], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694189390, "event": "state", "state": "Decide", "step": 2, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694190982, "event": "model", "number": 35, "model": "doubao-seed-2-1-lite-260915", "role": "Page", "prompt": "识别屏幕，白色网格中心有浅色圆环（可无十字）是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {\"page\":\"类别\"}。", "answer": {"page": "target"}, "status": 200, "tokens": 1501, "ms": 1514.4815999956336}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191306, "event": "snapshot", "stage": "before", "file": "11-before.png", "target": [179.0, 399.0], "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191306, "event": "hand", "stage": "before", "frame_id": 220, "ts_frame": 1797694191182, "gantry": [86.659, 57.689]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191328, "event": "snapshot", "stage": "raw-before", "file": "12-raw-before.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191330, "event": "view", "step": 2, "attempt": 1, "stage": "before", "target": [179.0, 398.0], "cards": [], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191334, "event": "state", "state": "Act", "step": 2, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191339, "event": "intent", "intent": {"type": "tap", "phone_id": "phone_01", "pixel_xy": [537.0, 1194.0], "bbox_px": null, "dwell_ms": 80.0}}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191642, "event": "executed", "final_mm": [62.58859408745106, 95.27092332800376], "final_px": [553.3455522233447, 1192.5370747885243], "z_is_down": false}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191642, "event": "motion", "step": 2, "kind": "tap", "ms": 308.89320001006126, "canvas": [184.44851740778157, 397.5123582628414]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694191645, "event": "state", "state": "Verify", "step": 2, "attempt": 1, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694192106, "event": "snapshot", "stage": "after", "file": "13-after.png", "target": [179.0, 399.0], "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694192106, "event": "hand", "stage": "after", "frame_id": 230, "ts_frame": 1797694191981, "gantry": [86.659, 57.689]}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694192126, "event": "snapshot", "stage": "raw-after", "file": "14-raw-after.png", "target": null, "cards": []}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694192129, "event": "view", "step": 2, "attempt": 1, "stage": "after", "target": [179.0, 398.0], "cards": [], "popup": null}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694193662, "event": "model", "number": 36, "model": "doubao-seed-2-1-lite-260915", "role": "Change", "prompt": "前后两张截图，判断屏幕上方 taps 后面的计数数字是否变化，即使只变化一位也算变化。返回 {\"changed\":布尔值}。", "answer": {"changed": true}, "status": 200, "tokens": 2838, "ms": 1452.881499993964}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694193667, "event": "verified", "hit": true, "signal": "tap_counter", "roi": [315, 46, 337, 66], "changed_pixels": 13, "shift_px": null, "changed": true, "kind": "tap", "step": 2}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694193667, "event": "completed", "step": 2, "kind": "tap"}
+{"trace_id": "tr_224f41e07da3e3184fe8c134", "ts_ms": 1797694193670, "event": "finish", "success": true, "ms": 16954.124500000034}

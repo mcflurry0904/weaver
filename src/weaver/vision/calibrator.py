@@ -37,7 +37,12 @@ def edge_fit(points: Matrix, seed: Matrix) -> Matrix:
 
 def screens(image: Image) -> list[Matrix]:
     mask = cv2.inRange(image, (215, 215, 215), (255, 255, 255))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    # 闭运算可能跨过窄边框，将手机与白色底板粘连。
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return _outlines(np.asarray(closed, np.uint8)) or _outlines(np.asarray(mask, np.uint8))
+
+
+def _outlines(mask: Image) -> list[Matrix]:
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     result = []
     for c in contours:
@@ -45,7 +50,7 @@ def screens(image: Image) -> list[Matrix]:
         if area < 600 or area < 0.96 * cv2.contourArea(cv2.convexHull(c)):
             continue
         x, y, w, h = cv2.boundingRect(c)
-        if min(x, y) <= 0 or x + w >= image.shape[1] or y + h >= image.shape[0]:
+        if min(x, y) <= 0 or x + w >= mask.shape[1] or y + h >= mask.shape[0]:
             continue
         poly = cv2.approxPolyDP(c, 0.025 * cv2.arcLength(c, True), True)
         if len(poly) != 4 or not cv2.isContourConvex(poly):
@@ -189,8 +194,19 @@ class DriftCalibrator:
     def measure(self, frame: CameraFrame, slot: Slot) -> DriftResult:
         if self.img_to_mm is None or frame.z_down or self.watcher.occluded(frame, slot):
             raise UnsafeCalibration("unmapped or occluded screen")
+        candidates = self._candidates(slot, screens(frame.image))
+        if not candidates:
+            # 强反光时亮色底板与斜边可能相连。只在没有可用匹配时分离更亮的屏幕。
+            bright = cv2.inRange(frame.image, (245, 245, 245), (255, 255, 255))
+            candidates = self._candidates(slot, _outlines(np.asarray(bright, np.uint8)))
+        if len(candidates) != 1:
+            raise UnsafeCalibration("expected one plausible screen")
+        return candidates[0]
+
+    def _candidates(self, slot: Slot, quads: list[Matrix]) -> list[DriftResult]:
+        assert self.img_to_mm is not None
         candidates = []
-        for quad in screens(frame.image):
+        for quad in quads:
             points = expand(project(self.img_to_mm, quad), self.config.bezel_mm)
             try:
                 # Validate the raw outline first. A fit must never conceal a bad detection.
@@ -200,9 +216,7 @@ class DriftCalibrator:
                     candidates.append(self.validate(slot, fitted))
             except UnsafeCalibration:
                 continue
-        if len(candidates) != 1:
-            raise UnsafeCalibration("expected one plausible screen")
-        return candidates[0]
+        return candidates
 
     async def apply(self, gw: GatewayClient, trace: str, slot: Slot, result: DriftResult) -> Slot:
         checked = self.validate(slot, np.asarray(result.calibration.physical_mm))

@@ -77,11 +77,25 @@ class WeaverBrain:
         obs = await self.io._look(slot, stage)
         self.last = obs
         if self.io.cfg.policy == "target_grid" and not close_button(obs.image):
-            matches = await self.locator.locate(obs.image)
-            if matches.elements:
+            try:
+                matches = await self.locator.locate(obs.image)
+            except TimeoutError:
+                self.out.log("locator_timeout", stage=stage)
+                matches = None
+            if matches and matches.elements:
                 center = matches.elements[0].center
                 if obs.target and math.dist(center, obs.target) <= 6:
                     obs = replace(obs, target=center)
+        self.out.overlay("raw-" + stage, obs.image)
+        self.out.log(
+            "view",
+            step=self.step,
+            attempt=self.attempt,
+            stage=stage,
+            target=obs.target,
+            cards=obs.cards,
+            popup=close_button(obs.image),
+        )
         return obs
 
     async def recover(self, reason: str, allowed: str) -> None:
@@ -126,7 +140,15 @@ class WeaverBrain:
                 x, y = intent.pixel_xy
                 intent = intent.model_copy(update={"pixel_xy": (x + offset * w / 360, y)})
         self.state("Act", kind=kind)
+        start = perf_counter()
         landed = await self.io.execute_intent(slot, before, intent)
+        self.out.log(
+            "motion",
+            step=self.step,
+            kind=kind,
+            ms=(perf_counter() - start) * 1000,
+            canvas=[landed[0] * 360 / w, landed[1] * 800 / h],
+        )
         return before, (landed[0] * 360 / w, landed[1] * 800 / h)
 
     async def verify(
@@ -143,10 +165,25 @@ class WeaverBrain:
             signal = "橙色关闭键是否消失"
         else:
             check = self.io.policy.verify(before, after)
+            if (
+                kind == "tap"
+                and isinstance(check, Verification)
+                and check.signal == "unstable_target"
+            ):
+                # 画面不稳时先补拍，不能把看不清当成没有响应。
+                self.out.log("recheck", step=self.step, reason=check.signal)
+                after = await self.io._retry(lambda: self.look(slot, "after"))
+                check = self.io.policy.verify(before, after)
+                if isinstance(check, Verification) and check.signal == "unstable_target":
+                    raise RuntimeError("补拍后仍无法核验")
             local = check if isinstance(check, Verification) else Verification(check, "policy")
             if kind == "tap" and before.target and math.dist(landed, before.target) > 30:
                 local = Verification(False, "outside_target")
-            signal = "taps 后面的数字是否变化" if kind == "tap" else "卡片是否上移"
+            signal = (
+                "屏幕上方 taps 后面的计数数字是否变化，即使只变化一位也算变化"
+                if kind == "tap"
+                else "卡片是否上移"
+            )
         reply = await self.ark.ask(
             self.out,
             Change,
@@ -162,6 +199,7 @@ class WeaverBrain:
     async def _step(self, kind: str) -> None:
         io = self.io
         closed = patched = force = False
+        pending: ScreenObservation | None = None
         misses = busy = 0
         for self.attempt in range(1, 5):
             self.state("Observe")
@@ -175,7 +213,7 @@ class WeaverBrain:
             page = await self.ark.ask(
                 self.out,
                 Page,
-                '识别屏幕，十字圆靶是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {"page":"类别"}。',
+                '识别屏幕，白色网格中心有浅色圆环（可无十字）是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {"page":"类别"}。',
                 obs.image,
             )
             popup = close_button(obs.image)
@@ -190,6 +228,9 @@ class WeaverBrain:
                 continue
             if page.page != ("target" if kind == "tap" else "feed"):
                 raise RuntimeError("页面与计划不符")
+            if pending and io.policy.verify(pending, obs):
+                self.out.log("late_change", step=self.step)
+                raise RuntimeError("上次动作可能已生效，禁止重放")
             offset = 2 if misses and not patched else 0
             try:
                 before, point = await self.act(slot, kind, obs, offset)
@@ -210,6 +251,7 @@ class WeaverBrain:
             if result.hit:
                 self.out.log("completed", step=self.step, kind=kind)
                 return
+            pending = None if result.signal == "outside_target" else before
             misses += 1
             if patched or misses >= 3:
                 break
@@ -219,6 +261,7 @@ class WeaverBrain:
 
     async def _run(self, count: int) -> None:
         io = self.io
+        io.cameras = await io._retry(lambda: io.gw.cameras(self.out.trace))
         self.state("Decide", goal=io.cfg.policy, count=count)
         plan = await self.ark.ask(
             self.out,
@@ -229,7 +272,6 @@ class WeaverBrain:
         )
         if plan.steps != ["tap" if io.cfg.policy == "target_grid" else "swipe"] * count:
             raise RuntimeError("计划与任务不符")
-        io.cameras = await io._retry(lambda: io.gw.cameras(self.out.trace))
         for self.step, kind in enumerate(plan.steps, 1):
             self.attempt = 0
             await self._step(kind)

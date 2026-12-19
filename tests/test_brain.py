@@ -1,5 +1,7 @@
 import json
 import math
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import cv2
 import httpx
@@ -10,6 +12,8 @@ from test_runner_e2e_mock import rack as rack
 from weaver.artifacts import Artifacts
 from weaver.clients.ark import LITE, PRO, ArkClient, BudgetExceeded, Change, Plan, reserve
 from weaver.loop.brain import WeaverBrain
+from weaver.models import ScreenObservation
+from weaver.vision.analyzer import find_target
 
 
 def response(answer):
@@ -166,3 +170,54 @@ async def test_plan_mismatch(rack):
     brain = build(rack, count=2)
     assert not await brain.run(1)
     assert not rack.taps
+
+
+async def test_recapture_instead_of_duplicate_tap(rack, monkeypatch):
+    original = rig.grid
+    obscured = 0
+
+    def temporarily_hidden(center, count):
+        nonlocal obscured
+        image = original(center, count)
+        if count and obscured < 2:
+            obscured += 1
+            image[280:520] = 255
+        return image
+
+    monkeypatch.setattr(rig, "grid", temporarily_hidden)
+    brain = build(rack, target, hit)
+    assert await brain.run(1)
+    assert len(rack.taps) == 1
+    assert any(e["event"] == "recheck" for e in rack.logs())
+
+
+async def test_late_counter_change(rack, monkeypatch):
+    original = rig.grid
+    delayed = 0
+
+    def lag(center, count):
+        nonlocal delayed
+        if count and delayed < 2:
+            delayed += 1
+            return original(center, 0)
+        return original(center, count)
+
+    monkeypatch.setattr(rig, "grid", lag)
+    brain = build(rack, target, miss, retry, target)
+    assert not await brain.run(1)
+    assert len(rack.taps) == 1
+    assert any(e["event"] == "late_change" for e in rack.logs())
+
+
+async def test_recheck_archived_virtual_frames(rack):
+    # 用归档的虚拟画面模拟同一次点击后两张不同的回读帧。
+    def frame(number):
+        root = Path(__file__).resolve().parents[1] / "reports/traces/popup"
+        image = cv2.imread(str(next(root.glob(f"{number:02}-raw*.png"))))
+        return ScreenObservation(image, number, find_target(image))
+
+    brain = WeaverBrain(rack.runner, client(rack.cfg.artifacts, [hit]))
+    brain.out = Artifacts(rack.cfg.artifacts, "test")
+    brain.look = AsyncMock(side_effect=[frame(7), frame(10)])
+    result = await brain.verify(rack.slot, "tap", frame(5), (174, 396))
+    assert result.hit and brain.look.await_count == 2 and not rack.taps

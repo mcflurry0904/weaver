@@ -1,0 +1,54 @@
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694272166, "event": "start", "slot": "phone_01", "policy": "feed_scroll", "count": 2}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694272867, "event": "state", "state": "Decide", "step": 0, "attempt": 0, "goal": "feed_scroll", "count": 2}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694274828, "event": "model", "number": 38, "model": "doubao-seed-2-1-pro-260915", "role": "Plan", "prompt": "把任务拆成 2 步。任务为逐次向上滑动卡片。每步只能选 tap 或 swipe，返回 {\"steps\":[\"动作名\",...]}。", "answer": {"steps": ["swipe", "swipe"]}, "status": 200, "tokens": 226, "ms": 1382.0611000119243}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694274842, "event": "state", "state": "Observe", "step": 1, "attempt": 1}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694277206, "event": "snapshot", "stage": "sentry", "file": "01-sentry.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694277206, "event": "survey", "frame_id": 118, "delta_mm": 0.2886784738455649, "yaw_deg": 0.0, "changes": {}}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694279023, "event": "snapshot", "stage": "observe", "file": "02-observe.png", "target": null, "cards": [105.5, 245.5, 385.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694279023, "event": "hand", "stage": "observe", "frame_id": 172, "ts_frame": 1797694278582, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694279033, "event": "snapshot", "stage": "raw-observe", "file": "03-raw-observe.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694279035, "event": "view", "step": 1, "attempt": 1, "stage": "observe", "target": null, "cards": [105.5, 245.5, 385.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694279039, "event": "state", "state": "Decide", "step": 1, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694280759, "event": "model", "number": 39, "model": "doubao-seed-2-1-lite-260915", "role": "Page", "prompt": "识别屏幕，白色网格中心有浅色圆环（可无十字）是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {\"page\":\"类别\"}。", "answer": {"page": "feed"}, "status": 200, "tokens": 1501, "ms": 1435.2496000065003}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281847, "event": "snapshot", "stage": "before", "file": "04-before.png", "target": null, "cards": [105.5, 245.5, 385.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281849, "event": "hand", "stage": "before", "frame_id": 210, "ts_frame": 1797694281652, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281880, "event": "snapshot", "stage": "raw-before", "file": "05-raw-before.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281881, "event": "view", "step": 1, "attempt": 1, "stage": "before", "target": null, "cards": [105.5, 245.5, 385.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281882, "event": "state", "state": "Act", "step": 1, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694281901, "event": "intent", "intent": {"type": "swipe", "phone_id": "phone_01", "start_px": [648.0, 1560.0], "end_px": [648.0, 840.0], "duration_ms": null}}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694282831, "event": "executed", "final_mm": [61.69029563871135, 76.73606127076324], "final_px": [625.3544345806702, 851.0409190614487], "z_is_down": false}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694282831, "event": "motion", "step": 1, "kind": "swipe", "ms": 948.6705000017537, "canvas": [208.4514781935567, 283.6803063538162]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694282831, "event": "state", "state": "Verify", "step": 1, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694283206, "event": "snapshot", "stage": "after", "file": "06-after.png", "target": null, "cards": [150.5, 290.5, 430.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694283207, "event": "hand", "stage": "after", "frame_id": 226, "ts_frame": 1797694283155, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694283215, "event": "snapshot", "stage": "raw-after", "file": "07-raw-after.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694283215, "event": "view", "step": 1, "attempt": 1, "stage": "after", "target": null, "cards": [150.5, 290.5, 430.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694285408, "event": "model", "number": 40, "model": "doubao-seed-2-1-lite-260915", "role": "Change", "prompt": "前后两张截图，判断卡片是否上移。返回 {\"changed\":布尔值}。", "answer": {"changed": true}, "status": 200, "tokens": 2751, "ms": 1945.7419000100344}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694285438, "event": "verified", "hit": true, "signal": "card_phase", "roi": null, "changed_pixels": 0, "shift_px": 95.0, "changed": true, "kind": "swipe", "step": 1}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694285517, "event": "completed", "step": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694285552, "event": "state", "state": "Observe", "step": 2, "attempt": 1}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694287649, "event": "snapshot", "stage": "sentry", "file": "08-sentry.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694287651, "event": "survey", "frame_id": 210, "delta_mm": 0.2886784738455649, "yaw_deg": 0.0, "changes": {}}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694290832, "event": "snapshot", "stage": "observe", "file": "09-observe.png", "target": null, "cards": [150.5, 290.5, 430.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694290832, "event": "hand", "stage": "observe", "frame_id": 305, "ts_frame": 1797694290063, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694290852, "event": "snapshot", "stage": "raw-observe", "file": "10-raw-observe.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694290855, "event": "view", "step": 2, "attempt": 1, "stage": "observe", "target": null, "cards": [150.5, 290.5, 430.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694290887, "event": "state", "state": "Decide", "step": 2, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694294569, "event": "model", "number": 41, "model": "doubao-seed-2-1-lite-260915", "role": "Page", "prompt": "识别屏幕，白色网格中心有浅色圆环（可无十字）是 target，卡片列表是 feed，带橙色关闭叉号的弹窗是 popup，其他 unknown。返回 {\"page\":\"类别\"}。", "answer": {"page": "feed"}, "status": 200, "tokens": 1501, "ms": 1594.1346000035992}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295224, "event": "snapshot", "stage": "before", "file": "11-before.png", "target": null, "cards": [150.5, 290.5, 430.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295227, "event": "hand", "stage": "before", "frame_id": 355, "ts_frame": 1797694294917, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295241, "event": "snapshot", "stage": "raw-before", "file": "12-raw-before.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295245, "event": "view", "step": 2, "attempt": 1, "stage": "before", "target": null, "cards": [150.5, 290.5, 430.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295247, "event": "state", "state": "Act", "step": 2, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694295371, "event": "intent", "intent": {"type": "swipe", "phone_id": "phone_01", "start_px": [648.0, 1560.0], "end_px": [648.0, 840.0], "duration_ms": null}}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296157, "event": "executed", "final_mm": [63.289322430854064, 75.08916341581697], "final_px": [649.339836462811, 826.3374512372545], "z_is_down": false}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296162, "event": "motion", "step": 2, "kind": "swipe", "ms": 912.5228999910178, "canvas": [216.44661215427035, 275.44581707908486]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296167, "event": "state", "state": "Verify", "step": 2, "attempt": 1, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296800, "event": "snapshot", "stage": "after", "file": "13-after.png", "target": null, "cards": [192.5, 332.5, 453.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296801, "event": "hand", "stage": "after", "frame_id": 372, "ts_frame": 1797694296600, "gantry": [81.0, 62.0]}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296867, "event": "snapshot", "stage": "raw-after", "file": "14-raw-after.png", "target": null, "cards": []}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694296937, "event": "view", "step": 2, "attempt": 1, "stage": "after", "target": null, "cards": [192.5, 332.5, 453.0], "popup": null}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694299892, "event": "model", "number": 42, "model": "doubao-seed-2-1-lite-260915", "role": "Change", "prompt": "前后两张截图，判断卡片是否上移。返回 {\"changed\":布尔值}。", "answer": {"changed": true}, "status": 200, "tokens": 2751, "ms": 2298.24109999754}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694299898, "event": "verified", "hit": true, "signal": "card_phase", "roi": null, "changed_pixels": 0, "shift_px": 98.0, "changed": true, "kind": "swipe", "step": 2}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694299902, "event": "completed", "step": 2, "kind": "swipe"}
+{"trace_id": "tr_f2f1f100e369ed83a910ce1b", "ts_ms": 1797694299902, "event": "finish", "success": true, "ms": 27720.025800008443}

@@ -1,0 +1,47 @@
+[
+  {
+    "case": "feed",
+    "trace": "tr_f2f1f100e369ed83a910ce1b",
+    "steps": 2,
+    "goal": 2,
+    "actions": 2,
+    "hits": 2,
+    "late_changes": 0,
+    "calls": 5,
+    "tokens": 8730,
+    "model_ms": 8655,
+    "total_ms": 27720,
+    "success": true,
+    "score": 100
+  },
+  {
+    "case": "popup",
+    "trace": "tr_f27f7966fd5934ab91d0cf15",
+    "steps": 2,
+    "goal": 2,
+    "actions": 4,
+    "hits": 3,
+    "late_changes": 1,
+    "calls": 11,
+    "tokens": 17909,
+    "model_ms": 20587,
+    "total_ms": 76366,
+    "success": true,
+    "score": 75
+  },
+  {
+    "case": "drift",
+    "trace": "tr_224f41e07da3e3184fe8c134",
+    "steps": 2,
+    "goal": 2,
+    "actions": 2,
+    "hits": 2,
+    "late_changes": 0,
+    "calls": 5,
+    "tokens": 8902,
+    "model_ms": 7305,
+    "total_ms": 16954,
+    "success": true,
+    "score": 100
+  }
+]

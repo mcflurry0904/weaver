@@ -27,7 +27,8 @@ class TargetPolicy(VisualPolicy):
             return Verification(False, "unstable_target")
         gray = [cv2.cvtColor(o.image, cv2.COLOR_BGR2GRAY) for o in (before, after)]
         # Two shipped layouts: inline monospace label, or a right-aligned counter.
-        for x, y, r, b in ((136, 19, 176, 43), (295, 42, 340, 68)):
+        # 右对齐布局只比较末两位，避免空白和前缀稀释相似数字的变化。
+        for x, y, r, b in ((136, 19, 176, 43), (315, 46, 337, 66), (295, 42, 340, 68)):
             left, right = (im[y:b, x:r] for im in gray)
             if any(np.count_nonzero(p < 180) < 10 or p.mean() < 155 for p in (left, right)):
                 continue
