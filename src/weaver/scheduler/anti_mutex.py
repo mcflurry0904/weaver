@@ -22,6 +22,7 @@ class AntiMutexScheduler:
         self.last: str | None = None
         self.turns: dict[str, int] = {}
         self.turn = 0
+        self.expired_count = 0
 
     @property
     def active(self) -> list[str]:
@@ -30,11 +31,14 @@ class AntiMutexScheduler:
     def refill(self, now: int) -> None:
         for s in self.slots.values():
             s.refresh(now)
+        if self.current is not None and not self.slots[self.current].active:
+            self.current = None
+            self.remaining = 0
         count = len(self.active)
         if count >= self.cfg.min_active:
             return
         wanted = self.random.randint(self.cfg.min_active, self.cfg.max_active)
-        idle = [k for k, s in self.slots.items() if s.data.state == SlotState.IDLE]
+        idle = sorted(k for k, s in self.slots.items() if s.data.state == SlotState.IDLE)
         self.random.shuffle(idle)
         # Give unserved and least recently served slots the first chance.
         idle.sort(key=lambda k: self.turns.get(k, -1))
@@ -44,7 +48,7 @@ class AntiMutexScheduler:
 
     def next(self, now: int) -> Work | None:
         self.refill(now)
-        keys = self.active
+        keys = sorted(self.active)
         if not keys:
             return None
         if self.current not in keys or self.remaining == 0:
@@ -76,5 +80,6 @@ class AntiMutexScheduler:
     ) -> T:
         # An expired task retains its requested policy, never an image or a pixel.
         expired = (now - work.queued_at) * 1000 > self.cfg.max_intent_age_ms
+        self.expired_count += int(expired)
         self.last = work.slot_id
         return await observe_and_decide(expired)
