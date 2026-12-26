@@ -15,6 +15,7 @@ class HandMount(Contract):
     offset_mm: tuple[float, float, PositiveFloat]
     fov_deg: float = Field(gt=0, lt=180)
     plane_z_mm: float = Field(ge=0)
+    target_z_mm: float = Field(default=0.0, ge=0)
     hover_dx_mm: float = 0
     hover_dy_mm: float = 0
 
@@ -119,7 +120,10 @@ class WeaverConfig(Contract):
             or url.fragment
         ):
             raise ValueError("invalid gateway_url")
-        if self.hand and self.hand.offset_mm[2] <= self.hand.plane_z_mm:
+        if self.hand and (
+            self.hand.offset_mm[2] <= self.hand.plane_z_mm
+            or self.hand.offset_mm[2] <= self.hand.target_z_mm
+        ):
             raise ValueError("hand must be above the screen")
         if any(
             v < 0 or v > limit for v, limit in zip(self.park_mm, self.workspace_mm, strict=True)

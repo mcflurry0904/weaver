@@ -185,8 +185,8 @@ def test_per_slot_pixels_and_margin(i):
         analyzer.analyze(frame(hand_page(i, scroll=d)), s) for d in (0, round(height * 0.3))
     )
     swipe = FeedPolicy().decide(feed_before, s)
-    assert swipe.start_px == (w * 0.6, h * 0.65)
-    assert swipe.end_px == (w * 0.6, h * 0.35)
+    assert swipe.start_px == (w * 0.6, h * 0.63)
+    assert swipe.end_px == (w * 0.6, h * 0.37)
     assert FeedPolicy().verify(feed_before, feed_after)
     check_touch(s, swipe)
     edge = (w * (s.safe_margin_mm - 0.1) / PHONES[i][1], h / 2)
@@ -293,8 +293,8 @@ async def test_mixed_rack_closed_loop(mixed):
         action = next(a for a in m.calls if a.get("phone_id") == key)
         w, h = s.screen_resolution
         if i % 2:
-            assert action["start_px"] == [0.6 * w, 0.65 * h]
-            assert action["end_px"] == [0.6 * w, 0.35 * h]
+            assert action["start_px"] == [0.6 * w, 0.63 * h]
+            assert action["end_px"] == [0.6 * w, 0.37 * h]
         else:
             assert action["pixel_xy"] == pytest.approx([165 * w / 360, h / 2 + 17 * w / 360], abs=7)
 

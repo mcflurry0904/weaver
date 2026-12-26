@@ -301,3 +301,73 @@ async def test_console_opens_only_after_binding(tmp_path, monkeypatch):
     finally:
         server.should_exit = True
         await service
+
+
+async def test_connect_roster_change_and_shared_calibrator(admin, monkeypatch):
+    from weaver.models import CalibrationPoints, Slot
+    from weaver.vision.geometry import rectangle
+
+    _, rt = admin
+
+    def make_slot(slot_id: str) -> Slot:
+        return Slot(
+            slot_id=slot_id,
+            screen_resolution=(720, 1600),
+            safe_margin_mm=2.0,
+            calibration_points=CalibrationPoints(
+                pixel=rectangle((720, 1600)), physical_mm=((0, 0), (70, 0), (70, 155), (0, 155))
+            ),
+        )
+
+    async def status(trace):
+        return {"state": "idle", "z_is_down": False}
+
+    roster = {"phone_01": make_slot("phone_01"), "phone_02": make_slot("phone_02")}
+
+    async def slots(trace):
+        return roster
+
+    monkeypatch.setattr(rt.gw, "status", status)
+    monkeypatch.setattr(rt.gw, "slots", slots)
+    await rt._connect()
+    assert set(rt.slots) == {"phone_01", "phone_02"}
+    r1 = rt._runner(Work("phone_01"))
+    r2 = rt._runner(Work("phone_02"))
+    assert r1.cal is rt.calibrator and r2.cal is rt.calibrator
+
+    # 移除 phone_01 并新增 phone_03，不应抛异常也不应残留旧槽 runner / 排队任务。
+    rt.arb.submit(Work("phone_01"))
+    roster = {"phone_02": make_slot("phone_02"), "phone_03": make_slot("phone_03")}
+    await rt._connect()
+    assert set(rt.slots) == {"phone_02", "phone_03"}
+    assert set(rt.geometry) == {"phone_02", "phone_03"}
+    assert all(k[0] != "phone_01" for k in rt.runners)
+    assert all(w.slot_id != "phone_01" for _, _, w in rt.arb.queue)
+    assert not rt._allowed(Work("phone_01"))
+
+
+async def test_energy_error_keeps_power_unchecked(admin, monkeypatch):
+    _, rt = admin
+    rt.power_checked = False
+    rt.cfg.power_thermal.poll_s = 0.02
+
+    async def boom(trace):
+        raise RuntimeError("transient error")
+
+    monkeypatch.setattr(rt.gw, "power", boom)
+    task = asyncio.create_task(rt._energy())
+    try:
+        async with asyncio.timeout(2):
+            while not any(t["latest_event"] == "power.error" for t in await rt.store.traces()):
+                await asyncio.sleep(0.01)
+        assert not rt.power_checked
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+async def test_same_origin_blocks_mutating_methods(admin, method):
+    client, _ = admin
+    resp = await client.request(method, BASE + "/pause", headers={"Origin": "http://evil.test"})
+    assert resp.status_code == 403

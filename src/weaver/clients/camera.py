@@ -21,7 +21,7 @@ class CameraClient:
         self.last: dict[str, tuple[int, int]] = {}
 
     def fresh(self, timestamp_ms: int) -> bool:
-        return 0 <= now_ms() - timestamp_ms <= self.config.max_age_ms
+        return -50 <= now_ms() - timestamp_ms <= self.config.max_age_ms
 
     async def wait(self, camera: Camera, after_ms: int, trace: str) -> CameraFrame:
         url = camera.snapshot_url

@@ -28,22 +28,27 @@ def response(answer):
     )
 
 
-def client(path, answers):
+def client(path, answers, sent_models=None):
     def handle(request):
         assert request.headers["authorization"] == "Bearer mock"
+        if sent_models is not None:
+            sent_models.append(json.loads(request.content)["model"])
         return response(answers.pop(0))
 
     return ArkClient(mock=httpx.MockTransport(handle), ledger=path / "ledger.db")
 
 
-async def test_ark_retry_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", [403, 404])
+async def test_ark_retry_fallback(tmp_path, monkeypatch, code):
     monkeypatch.setenv("VOLCENGINE_PRO_MODEL", PRO)
     out = Artifacts(tmp_path, "test")
-    api = client(tmp_path, [403, {"steps": ["bad"]}, {"steps": ["tap"]}])
+    sent_models = []
+    api = client(tmp_path, [code, {"steps": ["bad"]}, {"steps": ["tap"]}], sent_models)
     assert (await api.ask(out, Plan, "规划")).steps == ["tap"]
     rows = [
         json.loads(s) for s in (out.path / "events.jsonl").read_text(encoding="utf8").splitlines()
     ]
+    assert sent_models == [PRO, LITE, LITE]
     assert [e["model"] for e in rows] == [PRO, LITE, LITE]
     assert api.calls == 3 and api.tokens == 14 and api.elapsed_ms > 0
     api = client(tmp_path, [{"changed": 1}, {"changed": "true"}, {"changed": True, "foo": 3}])

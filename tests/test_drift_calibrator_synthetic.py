@@ -82,8 +82,9 @@ def test_bootstrap(slot, count):
 
 
 def test_virtual_geometry(slot):
-    cal = DriftCalibrator(load_config(preset="virtual"))
-    q = project(np.linalg.inv(cal.img_to_mm), expand(rotated(slot), -2))
+    cfg = load_config(preset="virtual")
+    cal = DriftCalibrator(cfg)
+    q = project(np.linalg.inv(cal.img_to_mm), expand(rotated(slot), -cfg.bezel_mm))
     im = np.full((720, 1280, 3), 193, np.uint8)
     for x in range(0, 1280, 15):
         cv2.line(im, (x, 0), (x, 719), (236, 236, 236))
@@ -97,7 +98,7 @@ def test_virtual_geometry(slot):
 @pytest.mark.parametrize("yaw", [5, -5])
 def test_rendered_aperture_with_unequal_insets(slot, yaw):
     # The released scene maps a 68 x 154 mm aperture onto a 72 x 160 mm body.
-    cal = DriftCalibrator(load_config(preset="virtual"))
+    cal = DriftCalibrator(load_config(preset="virtual").model_copy(update={"bezel_mm": 2}))
     truth = rotated(slot, yaw=yaw)
     center = truth.mean(axis=0)
     edge = truth - center
@@ -177,3 +178,31 @@ def test_bright_tray_keeps_all_geometry_checks(slot):
     bad.image[bad.image == 0] = 230
     with pytest.raises(UnsafeCalibration):
         cal.measure(bad, slot)
+
+
+def test_match_slots_subset_with_rotation(slot):
+    slots = []
+    for i in range(8):
+        pts = np.asarray(slot.calibration_points.physical_mm) + [90 * (i % 4), 190 * (i // 4)]
+        slots.append(
+            slot.model_copy(
+                update={
+                    "slot_id": f"phone_{i + 1:02}",
+                    "calibration_points": CalibrationPoints(
+                        pixel=slot.calibration_points.pixel, physical_mm=pts.tolist()
+                    ),
+                }
+            )
+        )
+    theta = np.deg2rad(12.0)
+    rot = np.array([[np.cos(theta), np.sin(theta)], [-np.sin(theta), np.cos(theta)]])
+    present = [0, 1, 2, 4, 5, 6, 7]
+    candidates = [
+        (np.asarray(slots[i].calibration_points.physical_mm) @ rot) * 1.4 + [150.0, 80.0]
+        for i in present
+    ]
+    cal = DriftCalibrator(WeaverConfig())
+    pairs = cal._match_slots(slots, candidates)
+    assert pairs == list(enumerate(range(len(present)))) or pairs == [
+        (slot_idx, cand_idx) for cand_idx, slot_idx in enumerate(present)
+    ]

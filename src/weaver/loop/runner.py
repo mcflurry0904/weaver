@@ -37,11 +37,12 @@ class SeeDecideActRunner:
         gateway: GatewayClient,
         camera: CameraClient,
         policy: TaskPolicy | None = None,
+        calibrator: DriftCalibrator | None = None,
     ):
         self.cfg = config
         self.gw = gateway
         self.camera = camera
-        self.cal = DriftCalibrator(config)
+        self.cal = calibrator or DriftCalibrator(config)
         self.analyzer = ScreenAnalyzer(config)
         self.policy: TaskPolicy = policy or (
             TargetPolicy(config.hit_threshold, config.tap_dwell_ms)

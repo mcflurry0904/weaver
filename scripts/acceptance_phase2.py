@@ -21,6 +21,9 @@ def stage_config(folder):
     data["cameras"]["sentry"]["fps"] = 2
     data["cameras"]["hand"]["fps"] = 4
     (folder / "stage.yaml").write_text(yaml.safe_dump(data), encoding="utf8")
+    (folder / "device_profiles.yaml").write_text(
+        (config / "device_profiles.yaml").read_text(encoding="utf8"), encoding="utf8"
+    )
 
 
 def prepare(folder):

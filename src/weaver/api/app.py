@@ -5,8 +5,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from ..clients.camera import now_ms
 from ..config import WeaverConfig
@@ -37,21 +37,22 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         finally:
             await rt.close()
 
-    async def same_origin(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if request.method == "POST" and (
-            request.headers.get("sec-fetch-site") == "cross-site"
-            or (origin is not None and origin != str(request.base_url).rstrip("/"))
-        ):
-            raise HTTPException(403, "拒绝跨站操作")
-
     app = FastAPI(
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
-        dependencies=[Depends(same_origin)],
     )
+
+    @app.middleware("http")
+    async def same_origin(request: Request, call_next: Any) -> Any:
+        origin = request.headers.get("origin")
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
+            request.headers.get("sec-fetch-site") == "cross-site"
+            or (origin is not None and origin != str(request.base_url).rstrip("/"))
+        ):
+            return JSONResponse({"detail": "拒绝跨站操作"}, status_code=403)
+        return await call_next(request)
     root = "/api/v1/racks/{rack_id}"
     single = root + "/slots/{slot_id}"
 

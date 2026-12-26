@@ -121,3 +121,37 @@ async def test_fresh(monkeypatch):
         client.config.frame_timeout_s = 0.05
         with pytest.raises(TimeoutError):
             await client.wait(camera, cutoff, "t")
+
+
+async def test_camera_clock_skew_and_fid_reset(monkeypatch):
+    camera = Camera(
+        cam_id="hand",
+        role="eye_in_hand",
+        resolution=(20, 10),
+        snapshot_url="http://camera/snapshot.jpg",
+        mjpeg_url="unused",
+    )
+    jpeg = cv2.imencode(".jpg", np.zeros((10, 20, 3), np.uint8))[1].tobytes()
+    base = 1_000_000
+    monkeypatch.setattr("weaver.clients.camera.now_ms", lambda: base)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                content=jpeg,
+                headers={
+                    "X-Loom-Frame-Id": "1",
+                    "X-Loom-Timestamp-Ms": str(base + 15),
+                    "X-Loom-Frame-Placeholder": "0",
+                    "X-Loom-Gantry-Pos": "10,20,0",
+                },
+            )
+        )
+    ) as http:
+        client = CameraClient(WeaverConfig(poll_ms=1, frame_timeout_s=1), http)
+        assert client.fresh(base + 20)
+        assert not client.fresh(base + 80)
+        # 前端刷新后 fid 重置为 1，只要 ts > after_ms 且新鲜仍可放行。
+        client.last[camera.snapshot_url] = (base - 100, 99)
+        frame = await client.wait(camera, base - 10, "t")
+        assert frame.frame_id == 1

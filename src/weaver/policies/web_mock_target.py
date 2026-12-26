@@ -26,18 +26,23 @@ class TargetPolicy(VisualPolicy):
         gray = [cv2.cvtColor(o.image, cv2.COLOR_BGR2GRAY) for o in (before, after)]
         # Two shipped layouts: inline monospace label, or a right-aligned counter.
         # 右对齐布局只比较末两位，避免空白和前缀稀释相似数字的变化。
-        for x, y, r, b in ((136, 19, 176, 43), (315, 46, 337, 66), (295, 42, 340, 68)):
+        for x, y, r, b in (
+            (136, 19, 176, 43),
+            (315, 46, 337, 66),
+            (322, 48, 343, 69),
+            (295, 42, 344, 72),
+        ):
             left, right = (im[y:b, x:r] for im in gray)
-            if any(np.count_nonzero(p < 180) < 10 or p.mean() < 155 for p in (left, right)):
+            if any(np.count_nonzero(p < 220) < 10 or p.mean() < 155 for p in (left, right)):
                 continue
             delta = cv2.absdiff(left, right)
             # Reject motion or occlusion of the label immediately before the digits.
             prefix = cv2.absdiff(gray[0][y:b, x - 52 : x], gray[1][y:b, x - 52 : x])
-            changed = int(np.count_nonzero(delta > 48))
+            changed = int(np.count_nonzero(delta > 20))
             if (
-                changed >= 8
+                changed >= 6
                 and delta.mean() >= self.threshold
-                and prefix.mean() < max(3, delta.mean() * 0.5)
+                and prefix.mean() < max(self.threshold * 1.5, delta.mean() * 0.5)
             ):
                 return Verification(True, "tap_counter", (x, y, r, b), changed)
         return Verification(False, "counter_unchanged")

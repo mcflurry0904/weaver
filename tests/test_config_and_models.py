@@ -57,3 +57,25 @@ def test_short_taps():
     for ms in (59, 151, 1000):
         with pytest.raises(ValidationError):
             WeaverConfig(tap_dwell_ms=ms)
+
+
+def test_hand_mount_target_z_validation():
+    from weaver.config import HandMount
+
+    mount = HandMount(offset_mm=(0.0, 10.0, 50.0), fov_deg=60.0, plane_z_mm=10.0)
+    assert mount.target_z_mm == 0.0
+    WeaverConfig(
+        hand=HandMount(offset_mm=(0.0, 10.0, 50.0), fov_deg=60.0, plane_z_mm=10.0, target_z_mm=13.0)
+    )
+    with pytest.raises(ValidationError):
+        WeaverConfig(
+            hand=HandMount(
+                offset_mm=(0.0, 10.0, 13.0), fov_deg=60.0, plane_z_mm=10.0, target_z_mm=13.0
+            )
+        )
+    with pytest.raises(ValidationError):
+        WeaverConfig(
+            hand=HandMount(
+                offset_mm=(0.0, 10.0, 13.0), fov_deg=60.0, plane_z_mm=10.0, target_z_mm=20.0
+            )
+        )

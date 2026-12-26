@@ -1,4 +1,5 @@
 import asyncio
+import heapq
 import json
 import logging
 import math
@@ -18,8 +19,7 @@ from ..scheduler.anti_mutex import AntiMutexScheduler
 from ..scheduler.arbiter import Priority, RackArbiter, Work, trace_id
 from ..scheduler.fsm import SlotStateMachine
 from ..storage.store import StateStore
-from ..vision.calibrator import OrientationAnomaly
-from ..vision.sentry import SentryWatcher
+from ..vision.calibrator import DriftCalibrator, OrientationAnomaly
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,8 @@ class MultiSlotOrchestrator:
         self.geometry: dict[str, Slot] = {}
         self.scheduler = AntiMutexScheduler(cfg.scheduler, self.slots)
         self.power = PowerThermalGuard(cfg.power_thermal, self.slots, self.gw, self.store)
-        self.watcher = SentryWatcher(cfg)
+        self.calibrator = DriftCalibrator(cfg)
+        self.watcher = self.calibrator.watcher
         self.runners: dict[tuple[str, str], SeeDecideActRunner] = {}
         self.connected = False
         self.current: Work | None = None
@@ -115,7 +116,10 @@ class MultiSlotOrchestrator:
         )
 
     def _allowed(self, work: Work) -> bool:
-        s = self.slots[work.slot_id].data
+        fsm = self.slots.get(work.slot_id)
+        if fsm is None:
+            return False
+        s = fsm.data
         return (
             self.ready
             and not s.paused
@@ -149,8 +153,24 @@ class MultiSlotOrchestrator:
         trace = trace_id()
         status = await self.gw.status(trace)
         geometry = await self.gw.slots(trace)
-        if self.slots and self.slots.keys() != geometry.keys():
-            raise ValueError("rack roster changed, restart to rediscover slots")
+        removed = set(self.slots) - set(geometry)
+        if removed:
+            for k in removed:
+                self.slots.pop(k, None)
+                self.pending.pop(k, None)
+                self.power.demand.discard(k)
+                self.scheduler.turns.pop(k, None)
+                self.watcher.previous.pop(k, None)
+                self.calibrator.misses.pop(k, None)
+                if self.scheduler.current == k:
+                    self.scheduler.current = None
+                    self.scheduler.remaining = 0
+                if self.scheduler.last == k:
+                    self.scheduler.last = None
+            for rk in [key for key in self.runners if key[0] in removed]:
+                self.runners.pop(rk, None)
+            self.arb.queue = [item for item in self.arb.queue if item[2].slot_id not in removed]
+            heapq.heapify(self.arb.queue)
         self.geometry = geometry
         saved = await self.store.slots(self.rack)
         for k in self.geometry:
@@ -189,6 +209,7 @@ class MultiSlotOrchestrator:
             "power.telemetry",
             slots={k: r.model_dump() for k, r in readings.items()},
         )
+        self.power_checked = True
 
     async def _event(self, event: Event) -> None:
         if event.type == "hardware.alarm":
@@ -258,6 +279,8 @@ class MultiSlotOrchestrator:
                         data = await self.gw.power(trace)
                     if data is None:
                         await self.store.log(self.rack, None, trace, "power.unavailable")
+                        if not self.gw.power_supported and self.gw.power_supported is not None:
+                            self.power_checked = True
                         continue
                     if previous == self.last_ws_power:
                         await self._update_power(data, trace)
@@ -267,8 +290,6 @@ class MultiSlotOrchestrator:
             except Exception as exc:
                 logger.warning("power unavailable: %s", exc)
                 await self.store.log(self.rack, None, trace, "power.error", reason=str(exc))
-            finally:
-                self.power_checked = True
 
     def _changes(self, changes: dict[str, float]) -> None:
         for key in changes:
@@ -292,8 +313,9 @@ class MultiSlotOrchestrator:
                     max_age_ms=min(self.cfg.max_age_ms, self.cfg.scheduler.max_intent_age_ms),
                 )
             )
-            r = SeeDecideActRunner(cfg, self.gw, CameraClient(cfg, self.http))
-            r.cal.watcher = self.watcher
+            r = SeeDecideActRunner(
+                cfg, self.gw, CameraClient(cfg, self.http), calibrator=self.calibrator
+            )
             r.on_change = self._changes
             self.runners[k, policy] = r
         return self.runners[k, policy]
@@ -318,7 +340,7 @@ class MultiSlotOrchestrator:
 
     def _delay(self, key: str) -> float:
         last = self.scheduler.last
-        if not last:
+        if not last or last not in self.geometry or key not in self.geometry:
             return 0
 
         def center(k: str) -> tuple[float, float]:

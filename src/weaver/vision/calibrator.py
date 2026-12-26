@@ -227,7 +227,11 @@ class DriftCalibrator:
                         cand_d = float(np.linalg.norm(cv_vec))
                         if cand_d < 50.0 or float(cv_vec @ dv) <= 0.0:
                             continue
-                        mapped = (cand_c - cand_c[p]) * (old_d / cand_d) + old_c[a]
+                        cand_d2 = cand_d * cand_d
+                        cos_s = float(cv_vec @ dv) / cand_d2
+                        sin_s = float(cv_vec[0] * dv[1] - cv_vec[1] * dv[0]) / cand_d2
+                        sim = np.array([[cos_s, sin_s], [-sin_s, cos_s]], np.float64)
+                        mapped = (cand_c - cand_c[p]) @ sim + old_c[a]
                         dmat = np.linalg.norm(mapped[:, None, :] - old_c[None, :, :], axis=2)
                         assigned = [int(np.argmin(row)) for row in dmat]
                         row_mins = [float(dmat[j, assigned[j]]) for j in range(n_cands)]

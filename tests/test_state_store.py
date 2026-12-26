@@ -81,3 +81,9 @@ async def test_rack_scoped_audit(tmp_path):
         assert not await store.traces(rack="a' OR 1=1")
     finally:
         await store.close()
+
+
+async def test_store_close_before_open(tmp_path):
+    store = StateStore(tmp_path / "never_opened.db")
+    assert not await store.healthy()
+    await store.close()

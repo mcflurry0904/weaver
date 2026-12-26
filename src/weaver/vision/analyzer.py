@@ -12,9 +12,10 @@ from .geometry import Matrix, canvas_size, ordered, rectify
 
 
 def hand_projection(frame: CameraFrame, slot: Slot, mount: HandMount) -> Matrix:
-    """Pinhole camera aimed at gantry XY on the workbed. World axes: right, down, height."""
-    offset = np.asarray(mount.offset_mm)
-    forward = -offset / np.linalg.norm(offset)
+    """Pinhole camera aimed at (gantry_x, gantry_y, target_z_mm). World axes: right, down, height."""
+    offset = np.asarray(mount.offset_mm, dtype=np.float64)
+    aim = np.array([0.0, 0.0, mount.target_z_mm], dtype=np.float64) - offset
+    forward = aim / np.linalg.norm(aim)
     right = np.cross(forward, [0.0, 1.0, 0.0])
     right /= np.linalg.norm(right)
     down = np.cross(right, forward)
@@ -61,7 +62,7 @@ def find_target(image: Image) -> Point | None:
     # 旧靶纸在短屏上会被纵向压缩。只改变匹配模板，坐标仍在当前画布上。
     for scale in (1.0, 0.9, 0.8):
         matches = []
-        for radius in (40, 46, 48):
+        for radius in (34, 40, 46, 48):
             template = np.zeros((105, 105), np.uint8)
             axes = (radius, round(radius * scale))
             cv2.ellipse(template, (52, 52), axes, 0, 0, 360, 255, 3)

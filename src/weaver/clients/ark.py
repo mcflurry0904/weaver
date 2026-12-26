@@ -94,6 +94,7 @@ class ArkClient:
             transport=self.mock, timeout=22, follow_redirects=False
         ) as client:
             for attempt in range(3):
+                body["model"] = model
                 number = reserve(self.ledger, model)
                 self.calls += 1
                 start = perf_counter()
