@@ -1,3 +1,6 @@
+from itertools import pairwise
+from statistics import median
+
 from ..models import ScreenObservation, Slot, Swipe, Verification
 from .base import VisualPolicy
 
@@ -15,8 +18,24 @@ class FeedPolicy(VisualPolicy):
         )
 
     def verify(self, before: ScreenObservation, after: ScreenObservation) -> Verification:
-        # Upward 240 canvas px gesture, headings repeat every 140 px.
-        shifts = [a - b for a in before.cards for b in after.cards if 50 < a - b < 125]
+        # 只比较同一画布上重复出现的标题，位移窗口随实际滑动距离变化。
+        height = before.image.shape[0]
+        if (
+            before.image.shape != after.image.shape
+            or min(len(before.cards), len(after.cards)) < 2
+            or before.cards == after.cards
+        ):
+            return Verification(False, "no_scroll")
+        # 短屏上滑动距离可能只比一张卡片略长，按实测标题间隔核对余量。
+        pitch = median(b - a for a, b in pairwise(before.cards))
+        residual = height * 0.30 - pitch
+        shifts = [
+            a - b
+            for a in before.cards
+            for b in after.cards
+            if height / 16 < a - b < height * 5 / 32
+            or (height * 0.04 < a - b <= height / 16 and abs(a - b - residual) < 5)
+        ]
         for d in shifts:
             cluster = [s for s in shifts if abs(d - s) < 5]
             if len(cluster) >= 2:

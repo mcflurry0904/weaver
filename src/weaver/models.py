@@ -115,6 +115,16 @@ class ScreenObservation:
     target: Point | None = None
     cards: tuple[float, ...] = ()
 
+    def to_screen(self, slot: Slot, point: Point) -> Point:
+        height, width = self.image.shape[:2]
+        w, h = slot.screen_resolution
+        return point[0] * w / width, point[1] * h / height
+
+    def from_screen(self, slot: Slot, point: Point) -> Point:
+        height, width = self.image.shape[:2]
+        w, h = slot.screen_resolution
+        return point[0] * width / w, point[1] * height / h
+
 
 @dataclass(frozen=True)
 class Verification:

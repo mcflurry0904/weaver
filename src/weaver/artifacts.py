@@ -70,7 +70,7 @@ class Artifacts:
             left, t, r, b = result.roi
             for im in panels:
                 crop = im[t:b, left:r]
-                im[640:760, 40:320] = cv2.resize(crop, (280, 120), interpolation=cv2.INTER_NEAREST)
+                im[-160:-40, 40:320] = cv2.resize(crop, (280, 120), interpolation=cv2.INTER_NEAREST)
                 cv2.rectangle(im, (left - 2, t - 2), (r + 2, b + 2), (255, 120, 0), 2)
             label += f"   {result.changed_pixels} changed px"
         title = np.full((70, 720, 3), 28, np.uint8)

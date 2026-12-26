@@ -16,10 +16,13 @@ tap_dwell_ms: 80
 miss_limit: 2
 center_limit_mm: 2
 angle_limit_deg: 1.5
+max_auto_yaw_deg: 15.0
+# 可选，按槽位填写顶部固定暗标记中心的屏幕像素坐标。
+top_marker_px: {}
 area_tolerance: 0.12
 aspect_tolerance: 0.10
 workspace_mm: [400, 400]
-park_mm: [200, 385]
+park_mm: [0, 0]
 # 没有 references 时，使用启动时标定正确、俯视可见的参考槽位。
 anchor_slots: [phone_01, phone_02]
 

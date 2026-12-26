@@ -2,9 +2,25 @@ import cv2
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from ..models import Image, Quad, Size
+from ..models import Image, Quad, Size, Slot, Swipe, Tap
 
 Matrix = NDArray[np.float64]
+
+
+def canvas_size(size: Size, width: int) -> Size:
+    return width, round(width * size[1] / size[0])
+
+
+def check_touch(slot: Slot, intent: Tap | Swipe) -> None:
+    """检查点击或滑动两端到该槽有效显示区边缘的毫米距离。"""
+    cal = slot.calibration_points
+    if intent.phone_id != slot.slot_id or cal.pixel != rectangle(slot.screen_resolution):
+        raise ValueError("slot or pixel calibration mismatch")
+    points = [intent.pixel_xy] if isinstance(intent, Tap) else [intent.start_px, intent.end_px]
+    outline = np.asarray(cal.physical_mm, np.float32)
+    for x, y in project(homography(cal.pixel, cal.physical_mm), points):
+        if cv2.pointPolygonTest(outline, (float(x), float(y)), True) < slot.safe_margin_mm:
+            raise ValueError("outside slot safe margin")
 
 
 def rectangle(size: Size) -> Quad:
@@ -42,7 +58,8 @@ def rectify(image: Image, corners: ArrayLike, size: Size) -> Image:
 
 
 def ordered(corners: ArrayLike) -> Matrix:
+    """按图像上下两行分组，分别从左到右、从右到左取点。"""
     pts = np.asarray(corners, np.float64).reshape(4, 2)
-    x, y = (pts - pts.mean(axis=0)).T
-    pts = pts[np.argsort(np.arctan2(y, x))]
-    return np.asarray(np.roll(pts, -int(np.argmin(pts.sum(axis=1))), axis=0), np.float64)
+    rows = pts[np.lexsort((pts[:, 0], pts[:, 1]))]
+    top, bottom = rows[:2], rows[2:]
+    return np.vstack((top[np.argsort(top[:, 0])], bottom[np.argsort(-bottom[:, 0])]))

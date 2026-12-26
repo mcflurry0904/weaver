@@ -95,10 +95,12 @@ class WeaverConfig(Contract):
     miss_limit: PositiveInt = 2
     center_limit_mm: PositiveFloat = 2
     angle_limit_deg: PositiveFloat = 1.5
+    max_auto_yaw_deg: float = Field(default=15.0, gt=0, lt=45)
+    top_marker_px: dict[str, Point] = Field(default_factory=dict)
     area_tolerance: float = Field(default=0.12, gt=0, lt=1)
     aspect_tolerance: float = Field(default=0.10, gt=0, lt=1)
     workspace_mm: tuple[PositiveFloat, PositiveFloat] = (400, 400)
-    park_mm: Point = (200, 385)
+    park_mm: Point = (0, 0)
     anchor_slots: tuple[str, ...] = Field(default=(), max_length=4)
     references: CalibrationPoints | None = None
     bezel_mm: float = Field(default=0, ge=0)

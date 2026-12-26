@@ -18,6 +18,7 @@ from ..scheduler.anti_mutex import AntiMutexScheduler
 from ..scheduler.arbiter import Priority, RackArbiter, Work, trace_id
 from ..scheduler.fsm import SlotStateMachine
 from ..storage.store import StateStore
+from ..vision.calibrator import OrientationAnomaly
 from ..vision.sentry import SentryWatcher
 
 logger = logging.getLogger(__name__)
@@ -367,6 +368,12 @@ class MultiSlotOrchestrator:
                         )
                         self.arb.submit(retry)
                     self.pending.pop(k, None)
+        except OrientationAnomaly as exc:
+            reason = str(exc)
+            affected = self.slots[exc.slot_id]
+            affected.data.faulted = True
+            affected.refresh(now_ms())
+            self.pending.pop(exc.slot_id, None)
         except DriftDetected:
             f.mark_drift(now_ms())
             if w.source == "retry":

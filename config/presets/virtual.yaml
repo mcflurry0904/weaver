@@ -4,8 +4,10 @@ slot_id: phone_01
 policy: target_grid
 settle_ms: 120
 tap_dwell_ms: 80
+max_auto_yaw_deg: 15.0
 # y_screen = 200 + (y_head - 32 - 200) * (460 - 8.2) / (460 - 146)
 beam_projection: [1.4388535, -133.813]
+park_mm: [0, 0]
 # 由 1280x720、垂直视场角 55°、光心高度 460 mm 在屏幕面 (8.2 mm) 计算。
 references:
   pixel: [[333.8674, 53.8674], [946.1326, 53.8674], [946.1326, 666.1326], [333.8674, 666.1326]]

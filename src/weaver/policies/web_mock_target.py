@@ -15,10 +15,8 @@ class TargetPolicy(VisualPolicy):
     def decide(self, obs: ScreenObservation, slot: Slot) -> Tap | None:
         if obs.target is None:
             return None
-        x, y = obs.target
-        w, h = slot.screen_resolution
         return Tap(
-            phone_id=slot.slot_id, pixel_xy=(x * w / 360, y * h / 800), dwell_ms=self.dwell_ms
+            phone_id=slot.slot_id, pixel_xy=obs.to_screen(slot, obs.target), dwell_ms=self.dwell_ms
         )
 
     def verify(self, before: ScreenObservation, after: ScreenObservation) -> Verification:

@@ -31,7 +31,7 @@ def close_button(image: Image) -> Point | None:
             and 32 <= h <= 68
             and abs(w - h) < 8
             and 18 < x < image.shape[1] - w - 18
-            and 70 < y < 650
+            and 70 < y < image.shape[0] - h - 18
         ):
             continue
         roi = cv2.resize(image[y : y + h, x : x + w], (40, 40))
@@ -113,7 +113,6 @@ class WeaverBrain:
     ) -> tuple[ScreenObservation, Point]:
         before = await self.look(slot, "before")
         popup = close_button(before.image)
-        w, h = slot.screen_resolution
         intent: ActionIntent | None
         if kind == "close":
             old = close_button(expected.image)
@@ -121,7 +120,7 @@ class WeaverBrain:
                 raise StaleFrame("关闭键变化")
             intent = Tap(
                 phone_id=slot.slot_id,
-                pixel_xy=(popup[0] * w / 360, popup[1] * h / 800),
+                pixel_xy=before.to_screen(slot, popup),
                 dwell_ms=self.io.cfg.tap_dwell_ms,
             )
         else:
@@ -138,18 +137,20 @@ class WeaverBrain:
                 raise StaleFrame("动作不可用")
             if isinstance(intent, Tap) and offset:
                 x, y = intent.pixel_xy
-                intent = intent.model_copy(update={"pixel_xy": (x + offset * w / 360, y)})
+                dx, _ = before.to_screen(slot, (offset, 0))
+                intent = intent.model_copy(update={"pixel_xy": (x + dx, y)})
         self.state("Act", kind=kind)
         start = perf_counter()
         landed = await self.io.execute_intent(slot, before, intent)
+        canvas = before.from_screen(slot, landed)
         self.out.log(
             "motion",
             step=self.step,
             kind=kind,
             ms=(perf_counter() - start) * 1000,
-            canvas=[landed[0] * 360 / w, landed[1] * 800 / h],
+            canvas=canvas,
         )
-        return before, (landed[0] * 360 / w, landed[1] * 800 / h)
+        return before, canvas
 
     async def verify(
         self, slot: Slot, kind: str, before: ScreenObservation, landed: Point

@@ -16,8 +16,8 @@ from ..policies.base import TaskPolicy
 from ..policies.web_mock_feed import FeedPolicy
 from ..policies.web_mock_target import TargetPolicy
 from ..vision.analyzer import ScreenAnalyzer
-from ..vision.calibrator import DriftCalibrator, UnsafeCalibration
-from ..vision.geometry import homography, project
+from ..vision.calibrator import DriftCalibrator, OrientationAnomaly, UnsafeCalibration
+from ..vision.geometry import check_touch, homography, project
 
 T = TypeVar("T")
 
@@ -84,16 +84,24 @@ class SeeDecideActRunner:
         camera = self.cameras["overhead_sentry"]
         frame = await self.camera.wait(camera, now_ms(), trace)
         watcher = self.cal.watcher
-        relevant = list(slots.values()) if self.cal.img_to_mm is None else [slot]
+        relevant = list(slots.values()) if not self.cal.ready else [slot]
         if any(watcher.occluded(frame, s) for s in relevant):
-            await self.gw.action(trace, Move(target_mm=self.cfg.park_mm))
+            await self.gw.action(trace, Move(target_mm=watcher.park_point(relevant)))
             await asyncio.sleep(self.cfg.settle_ms / 1000)
             frame = await self.camera.wait(camera, now_ms(), trace)
         try:
             h = self.cal.initialize(frame, list(slots.values()))
             changes = watcher.update(frame, list(slots.values()), h)
             result = self.cal.measure(frame, slot)
-        except UnsafeCalibration:
+        except UnsafeCalibration as exc:
+            if isinstance(exc, OrientationAnomaly):
+                self.out.log(
+                    exc.code,
+                    slot=exc.slot_id,
+                    frame_id=frame.frame_id,
+                    max_auto_yaw_deg=self.cfg.max_auto_yaw_deg,
+                    reason=str(exc),
+                )
             self.out.overlay("rejected", frame.image)
             raise
         points = result.calibration.physical_mm
@@ -148,6 +156,8 @@ class SeeDecideActRunner:
         trace = self.out.trace
         if (await self.gw.slots(trace))[slot.slot_id] != slot:
             raise ValueError("slot changed, refusing stale intent")
+        if not isinstance(intent, Move):
+            check_touch(slot, intent)
         self.out.log("intent", intent=intent.model_dump(mode="json"))
         self._fresh(before.timestamp_ms)
         result = await self.gw.action(trace, intent)
@@ -187,8 +197,7 @@ class SeeDecideActRunner:
             verification = Verification(verification, "policy")
         # web_mock counts every lift, including taps outside the ring. Check the
         # gateway-reported endpoint independently against the observed target.
-        w, h = slot.screen_resolution
-        canvas_point = (landed[0] * 360 / w, landed[1] * 800 / h)
+        canvas_point = before.from_screen(slot, landed)
         if tap and verification.hit and verification.signal == "tap_counter" and before.target:
             if math.dist(canvas_point, before.target) > 30:
                 verification = Verification(

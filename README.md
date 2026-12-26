@@ -59,6 +59,8 @@ weaver validate-config --preset virtual
 
 接入已有网关时，先配置相机参考点、每槽策略与工作区。超过 4 槽需要显式提供 references。虚拟预设的固定参考点适用于 matrix_8。每个机柜仅运行一个服务进程，服务启动后自动参排。不要同时用单槽命令操作同一机柜。
 
+混合机型共用机柜时，按 USB-C 豁口朝下装夹。每槽在网关登记实际 `screen_resolution`、有效显示区四角和 `safe_margin_mm`，宽下巴和夹爪不计入显示区。默认允许的绝对偏航上限为 `max_auto_yaw_deg: 15.0`。纯白矩形无法靠轮廓区分正放与倒放，有固定暗色挖孔或灵动岛时可按槽配置 [顶部标记校验](docs/VISION_AND_CALIBRATION.md#漂移和安检)。
+
 ```powershell
 weaver serve --preset virtual
 # 在另一终端执行
@@ -125,6 +127,7 @@ weaver recalibrate --preset virtual --slot phone_01
 | --- | --- |
 | no fresh non-placeholder frame | 保持 3D 页面渲染，检查相机帧号、Unix 毫秒时钟和网络延时。只启动 daemon 会持续返回占位图。 |
 | expected one plausible screen | 查看 rejected.png，确认无遮挡、白底屏幕清晰且参考点与当前分辨率匹配。虚拟预设使用默认 1280×720 俯视图。 |
+| ORIENTATION_ANOMALY | 该槽停止自动纠偏。检查头朝上、偏航、分辨率和可选顶部标记，摆正后提交 recalibrate。 |
 | no actionable target | 核对策略、悬停偏移、视野和 before.png。黑边是投影到相机视野外的区域。 |
 | UNVERIFIED | 检查 verification.png 的目标框、落点和放大的计数区域，或卡片标题框。核对悬停视野、遮挡和模式。 |
 | RACK_BUSY | 查看 backoff 和 active_trace_id，排查其他控制者。重试有上限。 |

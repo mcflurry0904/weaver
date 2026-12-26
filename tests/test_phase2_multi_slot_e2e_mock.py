@@ -125,16 +125,24 @@ class Matrix(Rack):
         finally:
             self.occupied = False
 
+    def sentry_image(self):
+        return table(*self.physical.values()).image
+
+    def hand_image(self, k):
+        n = self.counts[k]
+        return feed(240 * n) if k in KEYS[1::2] else grid(taps=n)
+
     async def snapshot(self, req):
         await asyncio.sleep(0.003)
         self.frame_id += 1
         x, y = self.gantry
         if req.match_info["name"] == "sentry":
-            image = table(*self.physical.values()).image
+            image = self.sentry_image()
         else:
-            k = min(KEYS, key=lambda k: math.dist(self.physical[k].mean(axis=0), self.gantry))
-            n = self.counts[k]
-            image = feed(240 * n) if k in KEYS[1::2] else grid(taps=n)
+            k = min(
+                self.matrix, key=lambda k: math.dist(self.physical[k].mean(axis=0), self.gantry)
+            )
+            image = self.hand_image(k)
         return web.Response(
             body=cv2.imencode(".jpg", image)[1].tobytes(),
             content_type="image/jpeg",
