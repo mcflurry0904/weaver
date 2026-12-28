@@ -94,14 +94,16 @@ class SeeDecideActRunner:
         slot = slots[self.cfg.slot_id]
         camera = self.cameras["overhead_sentry"]
         watcher = self.cal.watcher
-        relevant = list(slots.values()) if not self.cal.ready else [slot]
+        all_slots = list(slots.values())
+        relevant = all_slots if not self.cal.ready else [slot]
         near = self.analyzer.hover(slot) if self.cal.ready else None
         gantry_raw = status.get("gantry_mm")
         if isinstance(gantry_raw, list | tuple) and len(gantry_raw) >= 2:
             g_pt: Point = (float(gantry_raw[0]), float(gantry_raw[1]))
             if any(watcher.occluded_at(g_pt, s) for s in relevant):
                 await self.gw.action(
-                    trace, Move(target_mm=watcher.park_point(relevant, near_mm=near, from_mm=g_pt))
+                    trace,
+                    Move(target_mm=watcher.park_point(all_slots, near_mm=near, from_mm=g_pt)),
                 )
                 await asyncio.sleep(self.cfg.settle_ms / 1000)
         frame = await self.camera.wait(camera, now_ms(), trace)
@@ -109,7 +111,7 @@ class SeeDecideActRunner:
             await self.gw.action(
                 trace,
                 Move(
-                    target_mm=watcher.park_point(relevant, near_mm=near, from_mm=frame.gantry_mm)
+                    target_mm=watcher.park_point(all_slots, near_mm=near, from_mm=frame.gantry_mm)
                 ),
             )
             await asyncio.sleep(self.cfg.settle_ms / 1000)

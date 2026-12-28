@@ -31,10 +31,33 @@ class SentryWatcher:
             return True
         # 压头与手眼支架仅遮挡自身 X 附近区域，按视角视差投影校验。
         cx = self.config.workspace_mm[0] / 2
+        cy = self.config.workspace_mm[1] / 2
         proj_x = cx + (head_x - cx) * scale
         x_hit = min(head_x, proj_x) < max(xs) + pad and max(head_x, proj_x) > min(xs) - pad
         y_hit = min(head_y, beam_y) < max(ys) + pad and max(head_y, beam_y) > min(ys) - pad
-        return x_hit and y_hit
+        if x_hit and y_hit:
+            return True
+        # 滑车主体与前挂 hand 相机的 3D 透视投影包络。
+        if self.config.hand is not None or scale > 1.05:
+            dx_cam = self.config.hand.offset_mm[0] if self.config.hand else 0.0
+            dy_cam = self.config.hand.offset_mm[1] if self.config.hand else 45.2
+            cam_x0 = head_x + min(0.0, dx_cam) - 28.0
+            cam_x1 = head_x + max(0.0, dx_cam) + 28.0
+            cam_y0 = head_y + min(0.0, dy_cam) - 10.0
+            cam_y1 = head_y + max(0.0, dy_cam) + 24.0
+            s_lo = 1.0 + 0.4 * max(0.0, scale - 1.0)
+            s_hi = max(1.0, scale)
+            px_vals = [cx + (x - cx) * s for x in (cam_x0, cam_x1) for s in (s_lo, s_hi)]
+            py_vals = [cy + (y - cy) * s for y in (cam_y0, cam_y1) for s in (s_lo, s_hi)]
+            cam_pad = 4.0
+            if (
+                min(px_vals) < max(xs) + cam_pad
+                and max(px_vals) > min(xs) - cam_pad
+                and min(py_vals) < max(ys) + cam_pad
+                and max(py_vals) > min(ys) - cam_pad
+            ):
+                return True
+        return False
 
     def occluded(self, frame: CameraFrame, slot: Slot) -> bool:
         return self.occluded_at(frame.gantry_mm, slot)
@@ -47,43 +70,47 @@ class SentryWatcher:
         from_mm: Point | None = None,
     ) -> Point:
         w, h = self.config.workspace_mm
+
+        def is_clear(pt: Point) -> bool:
+            return (
+                0 <= pt[0] <= w
+                and 0 <= pt[1] <= h
+                and not any(self.occluded_at(pt, s) for s in slots)
+            )
+
+        right_clear = all(
+            w - p[0] >= 30.0 for s in slots for p in s.calibration_points.physical_mm
+        )
         if near_mm is None:
             candidates: list[Point] = [
                 self.config.park_mm,
                 (0.0, 0.0),
+                *((w, 0.0) for _ in (1,) if right_clear),
                 (w, 0.0),
                 (0.0, h),
-                (0.0, h / 2),
-                *((0.0, float(y)) for y in np.linspace(0.0, h, 41)),
+                (w, h),
             ]
             for pt in candidates:
-                if (
-                    0 <= pt[0] <= w
-                    and 0 <= pt[1] <= h
-                    and not any(self.occluded_at(pt, s) for s in slots)
-                ):
+                if is_clear(pt):
                     return pt
             return self.config.park_mm
-        candidates = [
-            *((near_mm[0], float(y)) for y in np.linspace(0.0, h, 41)),
-            self.config.park_mm,
-            (0.0, 0.0),
-            (w, 0.0),
-            (0.0, h),
-            (0.0, h / 2),
-            *((0.0, float(y)) for y in np.linspace(0.0, h, 41)),
-        ]
-        valid = [
-            pt
-            for pt in candidates
-            if 0 <= pt[0] <= w
-            and 0 <= pt[1] <= h
-            and not any(self.occluded_at(pt, s) for s in slots)
-        ]
-        if not valid:
-            return self.config.park_mm
+
+        # 严禁停入台面中间列缝或前后排过道，仅从工作区外缘安全角点按最短行程择优。
+        primary: list[Point] = []
+        if self.config.park_mm[1] == 0.0 and self.config.park_mm[0] in (0.0, w):
+            primary.append(self.config.park_mm)
+        if (0.0, 0.0) not in primary:
+            primary.append((0.0, 0.0))
+        if right_clear and (w, 0.0) not in primary:
+            primary.append((w, 0.0))
+        valid_primary = [pt for pt in primary if is_clear(pt)]
         origin = from_mm or near_mm
-        return min(valid, key=lambda pt: math.dist(origin, pt) + math.dist(pt, near_mm))
+        if valid_primary:
+            return min(valid_primary, key=lambda pt: math.dist(origin, pt) + math.dist(pt, near_mm))
+        fallback = [pt for pt in ((w, 0.0), (0.0, h), (w, h)) if is_clear(pt)]
+        if fallback:
+            return min(fallback, key=lambda pt: math.dist(origin, pt) + math.dist(pt, near_mm))
+        return self.config.park_mm
 
     async def watch(
         self, client: CameraClient, camera: Camera, slots: list[Slot], img_to_mm: Matrix, trace: str

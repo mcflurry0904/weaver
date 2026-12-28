@@ -435,6 +435,14 @@ def test_v1_open_acrylic_chassis_eight_slots_and_fail_closed():
     assert load_config().park_mm == cfg.park_mm == (0, 0)
     cal = DriftCalibrator(cfg)
     assert all(not cal.watcher.occluded_at((0.0, 0.0), s) for s in slots)
+    assert cal.watcher.occluded_at((210.6, 0.0), slots[2])
+    assert cal.watcher.occluded_at((210.75, 220.0), slots[6])
+    for s in slots:
+        cx, cy = np.mean(s.calibration_points.physical_mm, axis=0)
+        pt_single = cal.watcher.park_point([s], near_mm=(float(cx), float(cy)))
+        assert pt_single[0] in (0.0, cfg.workspace_mm[0]) and pt_single[1] == 0.0
+        assert not cal.watcher.occluded_at(pt_single, s)
+        assert cal.watcher.park_point(slots, near_mm=(float(cx), float(cy))) == (0.0, 0.0)
     assert all(cal.watcher.occluded_at((200.0, 385.0), s) for s in slots[4:])
     legacy_cfg = cfg.model_copy(update={"park_mm": (200.0, 385.0)})
     assert DriftCalibrator(legacy_cfg).watcher.park_point(slots) == (0.0, 0.0)
