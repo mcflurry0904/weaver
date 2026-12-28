@@ -178,6 +178,7 @@ async def test_matrix(slot, tmp_path):
                 jitter_ms=6,
                 rapid_mm_s=100000,
                 cooldown_ms=100,
+                intra_burst_median_ms=0,
             ),
             circuit_breaker=dict(backoff_ms=10, reconnect_ms=20),
             settle_ms=2,
@@ -254,7 +255,7 @@ async def exercise(m, rt, api):
     peak = max(len(e["payload"]["active"]) for e in dispatch)
     normal = [e["slot_id"] for e in dispatch if e["payload"]["priority"] == "NORMAL"]
     bursts = [len(list(g)) for _, g in groupby(normal)]
-    assert 2 <= peak <= 3 and 2 <= max(bursts) <= 4 and m.max_charging == 2 and not m.collisions
+    assert 2 <= peak <= 3 and 4 <= max(bursts) <= 7 and m.max_charging == 2 and not m.collisions
     assert {i["type"] for i in m.calls} >= {"tap", "swipe"}
     drift_error = float(
         max(np.linalg.norm(m.physical[k] - m.matrix[k].calibration_points.physical_mm, axis=1))

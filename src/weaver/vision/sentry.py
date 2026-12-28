@@ -1,4 +1,5 @@
 import asyncio
+import math
 from collections.abc import AsyncIterator
 
 import cv2
@@ -38,9 +39,33 @@ class SentryWatcher:
     def occluded(self, frame: CameraFrame, slot: Slot) -> bool:
         return self.occluded_at(frame.gantry_mm, slot)
 
-    def park_point(self, slots: list[Slot]) -> Point:
+    def park_point(
+        self,
+        slots: list[Slot],
+        *,
+        near_mm: Point | None = None,
+        from_mm: Point | None = None,
+    ) -> Point:
         w, h = self.config.workspace_mm
-        candidates: list[Point] = [
+        if near_mm is None:
+            candidates: list[Point] = [
+                self.config.park_mm,
+                (0.0, 0.0),
+                (w, 0.0),
+                (0.0, h),
+                (0.0, h / 2),
+                *((0.0, float(y)) for y in np.linspace(0.0, h, 41)),
+            ]
+            for pt in candidates:
+                if (
+                    0 <= pt[0] <= w
+                    and 0 <= pt[1] <= h
+                    and not any(self.occluded_at(pt, s) for s in slots)
+                ):
+                    return pt
+            return self.config.park_mm
+        candidates = [
+            *((near_mm[0], float(y)) for y in np.linspace(0.0, h, 41)),
             self.config.park_mm,
             (0.0, 0.0),
             (w, 0.0),
@@ -48,14 +73,17 @@ class SentryWatcher:
             (0.0, h / 2),
             *((0.0, float(y)) for y in np.linspace(0.0, h, 41)),
         ]
-        for pt in candidates:
-            if (
-                0 <= pt[0] <= w
-                and 0 <= pt[1] <= h
-                and not any(self.occluded_at(pt, s) for s in slots)
-            ):
-                return pt
-        return self.config.park_mm
+        valid = [
+            pt
+            for pt in candidates
+            if 0 <= pt[0] <= w
+            and 0 <= pt[1] <= h
+            and not any(self.occluded_at(pt, s) for s in slots)
+        ]
+        if not valid:
+            return self.config.park_mm
+        origin = from_mm or near_mm
+        return min(valid, key=lambda pt: math.dist(origin, pt) + math.dist(pt, near_mm))
 
     async def watch(
         self, client: CameraClient, camera: Camera, slots: list[Slot], img_to_mm: Matrix, trace: str

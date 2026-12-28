@@ -221,8 +221,14 @@ def test_short_screen_feed_with_wide_spacing():
     before = replace(obs, cards=(115, 275, 435, 595))
     after = replace(obs, cards=(83, 243, 403, 563))
     assert FeedPolicy().verify(before, after).shift_px == 32
+    assert (
+        FeedPolicy()
+        .verify(replace(obs, cards=(115, 255, 395)), replace(obs, cards=(83, 223, 363)))
+        .shift_px
+        == 32
+    )
     assert not FeedPolicy().verify(
-        replace(obs, cards=(115, 255, 395)), replace(obs, cards=(83, 223, 363))
+        replace(obs, cards=(83, 223, 363)), replace(obs, cards=(115, 255, 395))
     )
     assert not FeedPolicy().verify(before, replace(obs, cards=(114, 274, 434, 594)))
 
@@ -265,6 +271,7 @@ async def mixed(tmp_path):
                 jitter_ms=6,
                 rapid_mm_s=100000,
                 cooldown_ms=100,
+                intra_burst_median_ms=0,
             ),
             settle_ms=2,
             poll_ms=2,
@@ -465,3 +472,32 @@ def test_v1_open_acrylic_chassis_eight_slots_and_fail_closed():
     occ_frame = CameraFrame(draw_v1_scene(nominal_poses, occlude_slot="phone_07"), 3, 3, (0.0, 0.0), False)
     with pytest.raises(UnsafeCalibration):
         cal.measure(occ_frame, slots[6])
+
+
+def test_feed_swipe_duration_heterogeneous_devices():
+    """四款异构机型（含 16:9 短屏）随机滑动时长均在合法物理速度范围内且有自然方差。"""
+    policy = FeedPolicy(seed=2026)
+    analyzer = ScreenAnalyzer(config())
+    for i in range(4):
+        s = phone(i)
+        obs = analyzer.analyze(frame(hand_page(i, scroll=0)), s)
+        durations = []
+        speeds = []
+        for _ in range(60):
+            swipe = policy.decide(obs, s)
+            assert swipe is not None and swipe.duration_ms is not None
+            cal = s.calibration_points
+            pts_mm = project(
+                homography(cal.pixel, cal.physical_mm), [swipe.start_px, swipe.end_px]
+            )
+            stroke_mm = float(np.linalg.norm(pts_mm[1] - pts_mm[0]))
+            speed_mm_s = stroke_mm / (swipe.duration_ms / 1000.0)
+            durations.append(swipe.duration_ms)
+            speeds.append(speed_mm_s)
+        assert all(380.0 <= d <= 680.0 for d in durations), (s.screen_resolution, durations[:5])
+        assert all(52.0 <= v <= 82.6 for v in speeds), (s.screen_resolution, speeds[:5])
+        mean_d = sum(durations) / len(durations)
+        std_d = math.sqrt(sum((d - mean_d) ** 2 for d in durations) / len(durations))
+        assert std_d > 20.0, (s.screen_resolution, std_d)
+        if s.screen_resolution[1] / s.screen_resolution[0] >= 2.0:
+            assert all(450.0 <= d <= 680.0 for d in durations)

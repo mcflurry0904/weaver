@@ -1,3 +1,4 @@
+import math
 import random
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
@@ -28,6 +29,30 @@ class AntiMutexScheduler:
     def active(self) -> list[str]:
         return [k for k, s in self.slots.items() if s.active]
 
+    def _starve_span(self) -> int:
+        return max(len(self.slots) * self.cfg.burst_max, 1)
+
+    def _slot_bucket(self, key: str) -> int:
+        # 粗粒度三档分桶，保持随机洗牌顺序，避免严格 LRU 变成机械轮流接力。
+        if key not in self.turns:
+            return 0
+        if self.turn - self.turns[key] >= self._starve_span():
+            return 1
+        return 2
+
+    def _sample_cooldown_ms(self) -> int:
+        lo = float(self.cfg.cooldown_ms)
+        hi = (
+            float(self.cfg.cooldown_max_ms)
+            if self.cfg.cooldown_max_ms is not None
+            else round(lo * 2.6)
+        )
+        if hi <= lo:
+            return round(lo)
+        if self.random.random() < 0.45:
+            return round(self.random.uniform(lo, lo + 0.35 * (hi - lo)))
+        return round(self.random.triangular(lo + 0.45 * (hi - lo), hi, lo + 0.68 * (hi - lo)))
+
     def refill(self, now: int) -> None:
         for s in self.slots.values():
             s.refresh(now)
@@ -40,8 +65,8 @@ class AntiMutexScheduler:
         wanted = self.random.randint(self.cfg.min_active, self.cfg.max_active)
         idle = sorted(k for k, s in self.slots.items() if s.data.state == SlotState.IDLE)
         self.random.shuffle(idle)
-        # Give unserved and least recently served slots the first chance.
-        idle.sort(key=lambda k: self.turns.get(k, -1))
+        # 未服务槽位优先首轮覆盖，久未服务槽位防饿死，其余保持随机顺序。
+        idle.sort(key=self._slot_bucket)
         for k in idle[: wanted - count]:
             self.slots[k].active = True
             self.slots[k].refresh(now)
@@ -53,7 +78,15 @@ class AntiMutexScheduler:
             return None
         if self.current not in keys or self.remaining == 0:
             self.random.shuffle(keys)
-            self.current = min(keys, key=lambda k: (k == self.last, self.turns.get(k, -1)))
+            starve_span = self._starve_span()
+            self.current = min(
+                keys,
+                key=lambda k: (
+                    k == self.last,
+                    k in self.turns,
+                    (self.turn - self.turns[k]) < starve_span if k in self.turns else False,
+                ),
+            )
             self.remaining = self.random.randint(self.cfg.burst_min, self.cfg.burst_max)
         return Work(self.current)
 
@@ -63,17 +96,41 @@ class AntiMutexScheduler:
         if key == self.current:
             self.remaining -= 1
         if not success or (key == self.current and self.remaining <= 0):
-            self.slots[key].cooldown(now + self.cfg.cooldown_ms, now)
+            self.slots[key].cooldown(now + self._sample_cooldown_ms(), now)
             if self.current == key:
                 self.current = None
                 self.remaining = 0
         self.refill(now)
 
-    def switch_ms(self, key: str, distance_mm: float) -> float:
+    def intra_burst_ms(self, key: str) -> float:
+        if (
+            self.last is None
+            or self.last != key
+            or self.cfg.intra_burst_median_ms <= 0
+            or self.cfg.intra_burst_max_ms <= 0
+        ):
+            return 0.0
+        raw = self.cfg.intra_burst_median_ms * math.exp(
+            self.random.gauss(0.0, self.cfg.intra_burst_sigma)
+        )
+        return min(self.cfg.intra_burst_max_ms, max(self.cfg.intra_burst_min_ms, raw))
+
+    def switch_ms(self, key: str, distance_mm: float = 0.0) -> float:
+        _ = distance_mm
         if self.last is None or self.last == key:
             return 0
-        floor = max(self.cfg.switch_floor_ms, 1000 * distance_mm / self.cfg.rapid_mm_s)
-        return floor + 1 + self.random.triangular(0, self.cfg.jitter_ms, self.cfg.jitter_ms * 0.25)
+        # 与物理行程解耦，采用多模态重尾分布，保留自然快速切槽与偶发长停顿。
+        floor = float(self.cfg.switch_floor_ms)
+        span = float(self.cfg.jitter_ms)
+        u = self.random.random()
+        if u < 0.35:
+            jitter = span * self.random.uniform(0.0, 0.14)
+        elif u < 0.80:
+            jitter = span * self.random.triangular(0.28, 0.85, 0.48)
+        else:
+            tail = min(2.1, max(0.75, math.exp(self.random.gauss(0.15, 0.45))))
+            jitter = span * tail
+        return floor + 1.0 + jitter
 
     async def dispatch(
         self, work: Work, now: float, observe_and_decide: Callable[[bool], Awaitable[T]]

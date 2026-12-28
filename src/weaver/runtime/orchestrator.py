@@ -52,6 +52,13 @@ class MultiSlotOrchestrator:
         self.last_ws_power = 0.0
         self.power_checked = False
         self.fatal = False
+        self._last_healthy_slot: str | None = None
+
+    def _invalidate_surveys(self) -> None:
+        self._last_healthy_slot = None
+        self.calibrator.active_slot_id = None
+        for runner in self.runners.values():
+            runner.invalidate_survey()
 
     async def start(self) -> None:
         await self.store.open()
@@ -137,6 +144,7 @@ class MultiSlotOrchestrator:
     def alarm(self, exc: Alarm) -> None:
         if exc.code == "WS_LOST" or self.breaker.state == CircuitState.CIRCUIT_OPEN:
             return
+        self._invalidate_surveys()
         self.breaker.freeze(exc)
         self.reset_needed.set()
 
@@ -171,6 +179,7 @@ class MultiSlotOrchestrator:
                 self.runners.pop(rk, None)
             self.arb.queue = [item for item in self.arb.queue if item[2].slot_id not in removed]
             heapq.heapify(self.arb.queue)
+        self._invalidate_surveys()
         self.geometry = geometry
         saved = await self.store.slots(self.rack)
         for k in self.geometry:
@@ -349,7 +358,15 @@ class MultiSlotOrchestrator:
 
         return self.scheduler.switch_ms(key, math.dist(center(last), center(key)))
 
-    async def _execute(self, w: Work, expired: bool, delay: float) -> None:
+    def _pacing(self, work: Work) -> tuple[float, float]:
+        last = self.scheduler.last
+        if last is None or last != work.slot_id:
+            return self._delay(work.slot_id), 0.0
+        if work.priority == Priority.NORMAL and work.kind == "run_once":
+            return 0.0, self.scheduler.intra_burst_ms(work.slot_id)
+        return 0.0, 0.0
+
+    async def _execute(self, w: Work, expired: bool, delay: float, think_ms: float = 0.0) -> None:
         k = w.slot_id
         f = self.slots[k]
         trace = w.trace
@@ -368,6 +385,7 @@ class MultiSlotOrchestrator:
             expired=expired,
             wait_ms=round(1000 * (time.monotonic() - w.queued_at), 2),
             switch_ms=delay,
+            think_ms=round(think_ms, 2),
             preempt=preempt,
             active=self.scheduler.active,
             parent_trace_id=parent.trace if parent else None,
@@ -377,6 +395,17 @@ class MultiSlotOrchestrator:
         reason = ""
         try:
             runner = self._runner(w)
+            same_slot = (
+                self._last_healthy_slot == k
+                and not cal
+                and not f.data.drift
+                and not f.data.faulted
+            )
+            if not same_slot:
+                runner.invalidate_survey()
+                if self.calibrator.active_slot_id == k:
+                    self.calibrator.active_slot_id = None
+            self._last_healthy_slot = None
             ok = await runner.run_managed(trace, cal)
             f.finish(ok, now_ms(), calibration=cal)
             if ok:
@@ -390,6 +419,8 @@ class MultiSlotOrchestrator:
                         )
                         self.arb.submit(retry)
                     self.pending.pop(k, None)
+                else:
+                    self._last_healthy_slot = k
         except OrientationAnomaly as exc:
             reason = str(exc)
             affected = self.slots[exc.slot_id]
@@ -438,13 +469,14 @@ class MultiSlotOrchestrator:
             if not self.ready or not self.arb.ready:
                 await asyncio.sleep(0.03)
                 continue
-            # A higher priority arrival can interrupt an empty travel delay.
+            # A higher priority arrival can interrupt an empty travel or reading delay.
             next_work = self.arb.queue[0][2]
-            delay = self._delay(next_work.slot_id)
-            if delay:
+            delay, think_ms = self._pacing(next_work)
+            wait_ms = delay + think_ms
+            if wait_ms:
                 self.arb.changed.clear()
                 try:
-                    await asyncio.wait_for(self.arb.changed.wait(), timeout=delay / 1000)
+                    await asyncio.wait_for(self.arb.changed.wait(), timeout=wait_ms / 1000)
                     continue
                 except TimeoutError:
                     if not self.ready or self.arb.queue[0][2] != next_work:
@@ -456,8 +488,10 @@ class MultiSlotOrchestrator:
                 self.current = work
                 try:
 
-                    async def grant(expired: bool, d: float = delay) -> None:
-                        await self._execute(work, expired, d)
+                    async def grant(
+                        expired: bool, d: float = delay, th: float = think_ms
+                    ) -> None:
+                        await self._execute(work, expired, d, th)
 
                     await self.scheduler.dispatch(
                         work,

@@ -1,3 +1,5 @@
+import math
+from collections import Counter
 from itertools import groupby
 
 from weaver.config import SchedulerConfig
@@ -22,9 +24,9 @@ async def test_seeded_timeline():
         async def fresh(expired):
             return not expired
 
-        for _ in range(300):
+        for _ in range(600):
             w = s.next(now)
-            assert 2 <= len(s.active) <= 3
+            assert len(s.active) == 2
             key = w.slot_id
             timeline.append(key)
             delay = s.switch_ms(key, 150)
@@ -34,7 +36,7 @@ async def test_seeded_timeline():
             else:
                 assert delay == 0
             assert await s.dispatch(w, w.queued_at, fresh)
-            now += 1000 + int(delay)
+            now += 1500 + int(delay)
             s.finish(key, now, True)
         return timeline, gaps
 
@@ -42,11 +44,11 @@ async def test_seeded_timeline():
     assert (timeline, gaps) == await simulate()
     assert len(set(timeline)) == 8
     bursts = [len(list(group)) for _, group in groupby(timeline)]
-    assert set(bursts[:-1]) == {2, 3, 4}
-    assert len(set(gaps)) > 50 and max(gaps) - min(gaps) > 300
+    assert set(bursts[:-1]) == {4, 5, 6, 7}
+    assert len(set(gaps)) > 50 and max(gaps) - min(gaps) > 1500
     print(
-        "300 步，完整会话分布",
-        {n: bursts[:-1].count(n) for n in range(2, 5)},
+        "600 步，完整会话分布",
+        {n: bursts[:-1].count(n) for n in range(4, 8)},
         "末段",
         bursts[-1],
         "切换间隔毫秒",
@@ -55,6 +57,56 @@ async def test_seeded_timeline():
         "不同间隔",
         len(set(gaps)),
     )
+
+
+async def test_burst_stats_entropy_and_multimodal_backoff():
+    s = make()
+    timeline = []
+    now = 0
+
+    async def fresh(expired):
+        return not expired
+
+    for _ in range(800):
+        w = s.next(now)
+        key = w.slot_id
+        timeline.append(key)
+        delay = s.switch_ms(key, 120)
+        assert await s.dispatch(w, w.queued_at, fresh)
+        now += 1800 + int(delay)
+        s.finish(key, now, True)
+
+    bursts = [len(list(group)) for _, group in groupby(timeline)][:-1]
+    mean_burst = sum(bursts) / len(bursts)
+    assert 4.0 <= mean_burst <= 7.0
+
+    # 检查跨槽切换顺序熵：打破严格 8 槽循环接力棒。
+    slot_order = [k for k, _ in groupby(timeline)]
+    transitions = Counter(zip(slot_order, slot_order[1:], strict=False))
+    total = sum(transitions.values())
+    entropy = -sum((c / total) * math.log2(c / total) for c in transitions.values())
+    assert entropy > 2.5
+
+    # 验证多模态重尾切换退避与物理距离解耦。
+    probe = make()
+    probe.last = "0"
+    distances = [50.0 + (i % 9) * 50.0 for i in range(400)]
+    delays = [probe.switch_ms("1", d) for d in distances]
+    assert any(d < 1000.0 for d in delays)
+    assert any(d > 2500.0 for d in delays)
+    mean_x = sum(distances) / len(distances)
+    mean_y = sum(delays) / len(delays)
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in zip(distances, delays, strict=True))
+    var_x = sum((x - mean_x) ** 2 for x in distances)
+    var_y = sum((y - mean_y) ** 2 for y in delays)
+    corr = cov / math.sqrt(var_x * var_y)
+    assert abs(corr) < 0.15
+
+    # 验证同槽突发内对数正态阅读间隔。
+    intra = [probe.intra_burst_ms("0") for _ in range(200)]
+    assert all(280.0 <= ms <= 1850.0 for ms in intra)
+    assert len(set(round(ms, 1) for ms in intra)) > 50
+    assert probe.intra_burst_ms("1") == 0.0
 
 
 async def test_expired_task_has_no_coordinates():

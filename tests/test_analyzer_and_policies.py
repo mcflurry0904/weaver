@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from weaver.config import HandMount, WeaverConfig, load_config
-from weaver.models import CalibrationPoints, CameraFrame, Slot
+from weaver.models import CalibrationPoints, CameraFrame, ScreenObservation, Slot
 from weaver.policies.web_mock_feed import FeedPolicy
 from weaver.policies.web_mock_target import TargetPolicy
 from weaver.vision.analyzer import ScreenAnalyzer, find_target, hand_projection
@@ -63,7 +63,8 @@ def test_counter_only_after_lift(slot, inline):
     analyzer = ScreenAnalyzer(WeaverConfig())
     policy = TargetPolicy()
     before = analyzer.analyze(frame(grid(taps=0, inline=inline)), slot)
-    assert policy.decide(before, slot).dwell_ms == 80
+    assert policy.decide(before, slot).dwell_ms is None
+    assert TargetPolicy(dwell_ms=80).decide(before, slot).dwell_ms == 80
     assert not policy.verify(before, before)
     changed = grid(taps=1, inline=inline)
     result = policy.verify(before, analyzer.analyze(frame(changed), slot))
@@ -82,12 +83,17 @@ def test_pale_ring(slot):
 
 def test_feed(slot):
     analyzer = ScreenAnalyzer(WeaverConfig())
-    policy = FeedPolicy()
+    policy = FeedPolicy(seed=7)
     before = policy.observe(analyzer, frame(feed(0)), slot)
     assert TargetPolicy().decide(before, slot) is None
-    assert policy.decide(before, slot).start_px == (648.0, 1512.0)
-    assert policy.decide(before, slot).end_px == (648.0, 888.0)
-    assert policy.decide(before, slot).duration_ms is None
+    swipe = policy.decide(before, slot)
+    assert swipe is not None
+    assert swipe.start_px == (648.0, 1512.0)
+    assert swipe.end_px == (648.0, 888.0)
+    assert swipe.duration_ms is not None
+    samples = [policy.decide(before, slot).duration_ms for _ in range(30)]
+    assert all(d is not None and 460.0 <= d <= 680.0 for d in samples)
+    assert len(set(samples)) > 10
     assert not policy.verify(before, before)
     assert policy.verify(before, analyzer.analyze(frame(feed(240)), slot))
 
@@ -212,3 +218,157 @@ def test_feed_420_canvas_non_resonant_and_fold_fallback(res):
     pitch_screen = 140.0 * res[1] / ch
     folded_after = analyzer.analyze(frame(render_feed(pitch_screen * 2.0)), s)
     assert policy.verify(before, folded_after).hit
+
+
+def _make_16_9_obs(cards: tuple[float, ...], image: np.ndarray | None = None) -> ScreenObservation:
+    canvas = np.full((640, 360, 3), 255, np.uint8) if image is None else image
+    return ScreenObservation(canvas, 123, cards=cards)
+
+
+def test_feed_legacy_compact_16_9_real_failure_samples():
+    policy = FeedPolicy()
+    # phone_04 实测失败样本：[138, 260.5, 382] -> [101, 223, 345]（一致上移约 37.0 px）
+    res_04 = policy.verify(
+        _make_16_9_obs((138.0, 260.5, 382.0)),
+        _make_16_9_obs((101.0, 223.0, 345.0)),
+    )
+    assert res_04.hit is True
+    assert res_04.signal == "card_phase"
+    assert res_04.shift_px == pytest.approx((37.0 + 37.5 + 37.0) / 3)
+
+    # phone_06 实测失败样本：[75, 196.5, 318.5] -> [162, 284, 406]（2 组卡片一致上移 34.5 px）
+    res_06 = policy.verify(
+        _make_16_9_obs((75.0, 196.5, 318.5)),
+        _make_16_9_obs((162.0, 284.0, 406.0)),
+    )
+    assert res_06.hit is True
+    assert res_06.signal == "card_phase"
+    assert res_06.shift_px == pytest.approx(34.5)
+
+
+def test_feed_legacy_compact_16_9_jitter_sweep():
+    policy = FeedPolicy()
+    pitch = 122.0
+    nominal = 640 * 0.26
+    before_cards = (138.0, 260.0, 382.0, 504.0)
+    before = _make_16_9_obs(before_cards)
+
+    # 坐标级：在名义位移 0.26 * 640 上叠加 [-20, +20] px 拟人抖动全区间均应命中。
+    for jitter in range(-20, 21):
+        delta = (nominal + jitter) % pitch
+        shifted = tuple(y - delta for y in before_cards)
+        after = _make_16_9_obs(shifted)
+        res = policy.verify(before, after)
+        assert res.hit is True and res.signal == "card_phase", f"jitter={jitter}, delta={delta}"
+
+    # 小余量分支（8.0 < shift <= 19.2，如 pitch=140 时名义余量 26.4 px 叠加负向抖动至 14.0 px）。
+    res_small = policy.verify(
+        _make_16_9_obs((115.0, 255.0, 395.0)),
+        _make_16_9_obs((101.0, 241.0, 381.0)),
+    )
+    assert res_small.hit is True and res_small.signal == "card_phase"
+
+    # 端到端渲染 420 -> 360x640：覆盖 -20..+20 canvas px 抖动。
+    res = (720, 1280)
+    s = Slot(
+        slot_id="phone_04",
+        screen_resolution=res,
+        safe_margin_mm=2.0,
+        calibration_points=CalibrationPoints(
+            pixel=rectangle(res), physical_mm=((20, 20), (76.25, 20), (76.25, 131), (20, 131))
+        ),
+    )
+    cw, ch, h360 = 420, round(420 * res[1] / res[0]), round(360 * res[1] / res[0])
+
+    def render_feed(scroll_screen_px: float) -> np.ndarray:
+        offset = scroll_screen_px * ch / res[1]
+        im = np.full((ch, cw, 3), 255, np.uint8)
+        for i in range(7):
+            y0 = round(76 + i * 140 - (offset % 140))
+            cv2.rectangle(im, (24, y0), (cw - 24, y0 + 120), (252, 249, 247), -1)
+            cv2.rectangle(im, (24, y0), (cw - 24, y0 + 120), (236, 228, 220), 2)
+            label = f"Feed Card #{i + 1 + int(offset // 140)}"
+            cv2.putText(
+                im, label, (42, y0 + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (85, 65, 51), 2
+            )
+        im[:84] = 255
+        return cv2.resize(im, (360, h360), interpolation=cv2.INTER_LINEAR)
+
+    analyzer = ScreenAnalyzer(WeaverConfig())
+    obs_before = analyzer.analyze(frame(render_feed(0.0)), s)
+    for jitter_canvas in range(-20, 21, 2):
+        scroll_screen = res[1] * 0.26 + jitter_canvas * 2.0
+        obs_after = analyzer.analyze(frame(render_feed(scroll_screen)), s)
+        result = policy.verify(obs_before, obs_after)
+        assert result.hit is True and result.signal == "card_phase", f"jitter_canvas={jitter_canvas}"
+
+
+def test_feed_stationary_jitter_and_reverse_swipe_rejected():
+    policy = FeedPolicy()
+    base = _make_16_9_obs((138.0, 260.5, 382.0))
+
+    # 静止帧与微幅抖动（0 ~ 4 px，含正负方向）均必须判 no_scroll。
+    for delta in (0.0, 0.5, 1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0):
+        after = _make_16_9_obs(tuple(y - delta for y in base.cards))
+        res = policy.verify(base, after)
+        assert res.hit is False and res.signal == "no_scroll", f"delta={delta}"
+
+    # 渲染后的微幅抖动（0..3 canvas px）在 360x640 和 360x800（pitch=120）上均必须判 no_scroll。
+    for size in ((720, 1280), (720, 1600)):
+        s = Slot(
+            slot_id="phone_06",
+            screen_resolution=size,
+            safe_margin_mm=2.0,
+            calibration_points=CalibrationPoints(
+                pixel=rectangle(size), physical_mm=((20, 20), (92, 20), (92, 180), (20, 180))
+            ),
+        )
+        cw, ch, h360 = 420, round(420 * size[1] / size[0]), round(360 * size[1] / size[0])
+
+        def render_static(
+            offset_canvas: float, cw: int = cw, ch: int = ch, h360: int = h360
+        ) -> np.ndarray:
+            offset = offset_canvas * ch / h360
+            im = np.full((ch, cw, 3), 255, np.uint8)
+            for i in range(8):
+                y0 = round(76 + i * 140 - (offset % 140))
+                cv2.rectangle(im, (24, y0), (cw - 24, y0 + 120), (252, 249, 247), -1)
+                cv2.putText(
+                    im,
+                    f"Feed Card #{i + 1}",
+                    (42, y0 + 36),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (85, 65, 51),
+                    2,
+                )
+            im[:84] = 255
+            return cv2.resize(im, (360, h360), interpolation=cv2.INTER_LINEAR)
+
+        analyzer = ScreenAnalyzer(WeaverConfig())
+        obs_b = analyzer.analyze(frame(render_static(0.0)), s)
+        for jitter_canvas in (0, 1, 2, 3):
+            obs_a = analyzer.analyze(frame(render_static(float(jitter_canvas))), s)
+            res = policy.verify(obs_b, obs_a)
+            assert res.hit is False and res.signal == "no_scroll", f"size={size}, j={jitter_canvas}"
+
+    # 反向滑动：两条实测样本倒放均必须判 no_scroll。
+    rev_04 = policy.verify(
+        _make_16_9_obs((101.0, 223.0, 345.0)),
+        _make_16_9_obs((138.0, 260.5, 382.0)),
+    )
+    assert rev_04.hit is False and rev_04.signal == "no_scroll"
+    rev_06 = policy.verify(
+        _make_16_9_obs((162.0, 284.0, 406.0)),
+        _make_16_9_obs((75.0, 196.5, 318.5)),
+    )
+    assert rev_06.hit is False and rev_06.signal == "no_scroll"
+
+    # 常见反向（下移）幅度均必须判 no_scroll。
+    for down_px in (5.0, 12.0, 20.0, 30.0, 42.0):
+        res = policy.verify(base, _make_16_9_obs(tuple(y + down_px for y in base.cards)))
+        assert res.hit is False and res.signal == "no_scroll", f"down_px={down_px}"
+
+    # 异常非正 pitch 保护。
+    deg = policy.verify(_make_16_9_obs((200.0, 200.0)), _make_16_9_obs((160.0, 160.0)))
+    assert deg.hit is False and deg.signal == "no_scroll"

@@ -147,7 +147,7 @@ class Rack:
             actual = project(homography(self.truth, rectangle((360, 800))), [self.gantry])[0]
             self.hit = not self.drop and math.dist(actual, self.center) < 18
             self.down = True
-            await asyncio.sleep(intent["dwell_ms"] / 1000)
+            await asyncio.sleep((intent.get("dwell_ms") or 5) / 1000)
             self.down = False
             if self.hit or self.miss_mm:
                 self.count += 1
@@ -307,11 +307,16 @@ async def test_persistent_counter_and_overlay(rack):
     rack.cfg.hand = load_config(preset="virtual").hand
     assert await rack.runner.run_once()
     assert not rack.exposed_down
-    assert [i["dwell_ms"] for i in rack.calls if i["type"] == "tap"] == [80]
+    assert ["dwell_ms" in i for i in rack.calls if i["type"] == "tap"] == [False]
     assert any(e.get("signal") == "tap_counter" and e["hit"] for e in rack.logs())
     path = next(rack.cfg.artifacts.glob("*/*verification.png"))
     assert cv2.imread(str(path)).shape == (870, 720, 3)
     assert not list(rack.cfg.artifacts.glob("*/*contact.png"))
+    explicit_cfg = rack.cfg.model_copy(update={"tap_dwell_ms": 80})
+    explicit_runner = SeeDecideActRunner(explicit_cfg, rack.runner.gw, rack.runner.camera)
+    rack.calls.clear()
+    assert await explicit_runner.run_once()
+    assert [i["dwell_ms"] for i in rack.calls if i["type"] == "tap"] == [80]
 
 
 async def test_counter_change_outside_target_is_not_a_hit(rack):
@@ -329,6 +334,80 @@ async def test_commands_and_feed(rack):
     rack.cfg.policy = "feed_scroll"
     assert await execute("run", rack.cfg, 1)
     assert rack.offset == 240
+
+
+async def test_sentry_ttl_skip_and_disabled(rack, monkeypatch):
+    sentry_calls = 0
+    orig_survey = rack.runner._survey
+
+    async def counting_survey(force=False):
+        nonlocal sentry_calls
+        sentry_calls += 1
+        return await orig_survey(force)
+
+    monkeypatch.setattr(rack.runner, "_survey", counting_survey)
+    rack.cfg.sentry_recheck_ttl_sec = 20.0
+    assert await rack.runner.run(4)
+    assert sentry_calls == 1
+    assert len([e for e in rack.logs() if e["event"] == "survey_skipped"]) == 3
+
+    # ttl=0 关闭跳过，每步都执行完整 sentry 检查。
+    sentry_calls = 0
+    rack.cfg.sentry_recheck_ttl_sec = 0.0
+    assert await rack.runner.run(3)
+    assert sentry_calls == 3
+
+
+async def test_sentry_ttl_fallbacks_on_switch_expiry_miss_busy_and_recalibrate(
+    rack, monkeypatch
+):
+    from weaver.vision.calibrator import DriftCalibrator
+
+    survey_calls = 0
+    orig_survey = rack.runner._survey
+
+    async def counting_survey(force=False):
+        nonlocal survey_calls
+        survey_calls += 1
+        return await orig_survey(force)
+
+    monkeypatch.setattr(rack.runner, "_survey", counting_survey)
+    rack.cfg.sentry_recheck_ttl_sec = 20.0
+
+    # 1) 同槽连续 run_managed 第 2 步跳过 sentry，切槽再切回必须强制执行。
+    shared = DriftCalibrator(rack.cfg)
+    rack.runner.cal = shared
+    assert await rack.runner.run_managed("tr_s1", False)
+    assert await rack.runner.run_managed("tr_s2", False)
+    assert survey_calls == 1
+    shared.active_slot_id = "phone_02"
+    assert await rack.runner.run_managed("tr_s3", False)
+    assert survey_calls == 2
+
+    # 2) TTL 过期立即重新执行 sentry。
+    rack.runner._last_survey_mono = (rack.runner._last_survey_mono or 0.0) - 21.0
+    assert await rack.runner.run_managed("tr_s4", False)
+    assert survey_calls == 3
+
+    # 3) recalibrate=True 始终强制执行 sentry，且不保留缓存供下一步跳过。
+    assert await rack.runner.run_managed("tr_s5", True)
+    assert survey_calls == 4
+
+    # 4) 突发中途发生漂移导致 hit=False，立即补做 sentry 并纠偏自愈。
+    assert await rack.runner.run_managed("tr_s6", False)
+    assert survey_calls == 5
+    patches_before = len(rack.patches)
+    rack.hit = False
+    rack.inject = True
+    assert await rack.runner.run_managed("tr_s7", False)
+    assert survey_calls == 6
+    assert len(rack.patches) == patches_before + 1
+    assert any(e["event"] == "retry_after_calibration" for e in rack.logs())
+
+    # 5) 突发中途遇到 RACK_BUSY，立即失效缓存并重做完整 sentry。
+    rack.busy = 1
+    assert await rack.runner.run_managed("tr_s8", False)
+    assert survey_calls == 7
 
 
 def test_cli(monkeypatch, capsys):

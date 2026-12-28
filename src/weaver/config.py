@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 import yaml
-from pydantic import Field, PositiveFloat, PositiveInt, model_validator
+from pydantic import AliasChoices, Field, PositiveFloat, PositiveInt, model_validator
 
 from .models import CalibrationPoints, Contract, Point
 
@@ -22,22 +22,43 @@ class HandMount(Contract):
 
 class SchedulerConfig(Contract):
     min_active: PositiveInt = 2
-    max_active: PositiveInt = 3
-    burst_min: PositiveInt = 2
-    burst_max: PositiveInt = 4
-    cooldown_ms: PositiveInt = 3000
-    switch_floor_ms: PositiveInt = 180
+    max_active: PositiveInt = 2
+    burst_min: PositiveInt = Field(
+        default=4, validation_alias=AliasChoices("burst_min", "burst_actions_min")
+    )
+    burst_max: PositiveInt = Field(
+        default=7, validation_alias=AliasChoices("burst_max", "burst_actions_max")
+    )
+    cooldown_ms: PositiveInt = 8000
+    cooldown_max_ms: PositiveInt | None = None
+    switch_floor_ms: PositiveInt = 520
     rapid_mm_s: PositiveFloat = 300
-    jitter_ms: PositiveInt = 700
+    jitter_ms: PositiveInt = 3200
+    intra_burst_median_ms: float = Field(default=650.0, ge=0)
+    intra_burst_sigma: float = Field(default=0.42, ge=0, le=2.0)
+    intra_burst_min_ms: float = Field(default=280.0, ge=0)
+    intra_burst_max_ms: float = Field(default=1850.0, ge=0)
     max_intent_age_ms: PositiveInt = 2000
     max_calibration_failures: PositiveInt = 3
     seed: int | None = None
     policies: dict[str, Literal["target_grid", "feed_scroll"]] = Field(default_factory=dict)
 
+    @property
+    def burst_actions_min(self) -> int:
+        return self.burst_min
+
+    @property
+    def burst_actions_max(self) -> int:
+        return self.burst_max
+
     @model_validator(mode="after")
     def bounds(self) -> Self:
         if self.min_active > self.max_active or self.burst_min > self.burst_max:
             raise ValueError("invalid scheduler range")
+        if self.cooldown_max_ms is not None and self.cooldown_max_ms < self.cooldown_ms:
+            raise ValueError("invalid cooldown range")
+        if self.intra_burst_min_ms > self.intra_burst_max_ms:
+            raise ValueError("invalid intra_burst range")
         return self
 
 
@@ -88,11 +109,12 @@ class WeaverConfig(Contract):
     busy_retries: int = Field(default=2, ge=0, le=10)
     backoff_ms: PositiveInt = 150
     sentry_hz: float = Field(default=2, ge=1, le=2)
+    sentry_recheck_ttl_sec: float = Field(default=20.0, ge=0)
     beam_margin_mm: float = Field(default=20, ge=0)
     beam_projection: tuple[PositiveFloat, float] = (1, 0)
     diff_threshold: PositiveFloat = 5
     hit_threshold: PositiveFloat = 2
-    tap_dwell_ms: int = Field(default=80, ge=60, le=150)
+    tap_dwell_ms: int | None = Field(default=None, ge=60, le=150)
     miss_limit: PositiveInt = 2
     center_limit_mm: PositiveFloat = 2
     angle_limit_deg: PositiveFloat = 1.5

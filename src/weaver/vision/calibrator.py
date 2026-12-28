@@ -145,6 +145,7 @@ class DriftCalibrator:
         self.img_to_mm = homography(ref.pixel, ref.physical_mm) if ref else None
         self.bezel_mm: float = config.bezel_mm
         self.ready = False
+        self.active_slot_id: str | None = None
         self.misses: dict[str, int] = {}
 
     def record_tap(self, key: str, hit: bool) -> bool:

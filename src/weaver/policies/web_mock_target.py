@@ -8,7 +8,7 @@ from .base import VisualPolicy
 
 
 class TargetPolicy(VisualPolicy):
-    def __init__(self, threshold: float = 2, dwell_ms: int = 80):
+    def __init__(self, threshold: float = 2, dwell_ms: int | None = None):
         self.threshold = threshold
         self.dwell_ms = dwell_ms
 

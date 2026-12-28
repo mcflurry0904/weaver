@@ -1,6 +1,7 @@
 import asyncio
 import math
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import TypeVar
@@ -53,14 +54,23 @@ class SeeDecideActRunner:
         self.slots: dict[str, Slot] = {}
         self.out: Artifacts
         self.on_change: Callable[[dict[str, float]], None] | None = None
+        self._survey_slot: Slot | None = None
+        self._last_survey_mono: float | None = None
 
-    async def _retry(self, operation: Callable[[], Awaitable[T]]) -> T:
+    def invalidate_survey(self) -> None:
+        self._survey_slot = None
+        self._last_survey_mono = None
+
+    async def _retry(
+        self, operation: Callable[[], Awaitable[T]], *, start_attempt: int = 0
+    ) -> T:
         # A retry starts with observation. Never wrap an already accepted action plus verification.
-        for attempt in range(self.cfg.busy_retries + 1):
+        for attempt in range(start_attempt, self.cfg.busy_retries + 1):
             self.gw.check()
             try:
                 return await operation()
             except (Busy, StaleFrame) as exc:
+                self.invalidate_survey()
                 if attempt >= self.cfg.busy_retries:
                     raise
                 self.out.log("backoff", attempt=attempt + 1, reason=str(exc))
@@ -83,11 +93,25 @@ class SeeDecideActRunner:
         self.slots = slots
         slot = slots[self.cfg.slot_id]
         camera = self.cameras["overhead_sentry"]
-        frame = await self.camera.wait(camera, now_ms(), trace)
         watcher = self.cal.watcher
         relevant = list(slots.values()) if not self.cal.ready else [slot]
+        near = self.analyzer.hover(slot) if self.cal.ready else None
+        gantry_raw = status.get("gantry_mm")
+        if isinstance(gantry_raw, list | tuple) and len(gantry_raw) >= 2:
+            g_pt: Point = (float(gantry_raw[0]), float(gantry_raw[1]))
+            if any(watcher.occluded_at(g_pt, s) for s in relevant):
+                await self.gw.action(
+                    trace, Move(target_mm=watcher.park_point(relevant, near_mm=near, from_mm=g_pt))
+                )
+                await asyncio.sleep(self.cfg.settle_ms / 1000)
+        frame = await self.camera.wait(camera, now_ms(), trace)
         if any(watcher.occluded(frame, s) for s in relevant):
-            await self.gw.action(trace, Move(target_mm=watcher.park_point(relevant)))
+            await self.gw.action(
+                trace,
+                Move(
+                    target_mm=watcher.park_point(relevant, near_mm=near, from_mm=frame.gantry_mm)
+                ),
+            )
             await asyncio.sleep(self.cfg.settle_ms / 1000)
             frame = await self.camera.wait(camera, now_ms(), trace)
         try:
@@ -182,10 +206,44 @@ class SeeDecideActRunner:
             if self.on_change:
                 self.on_change(changes)
 
-    async def _business(self, slot: Slot) -> tuple[bool, bool]:
+    def _can_reuse_survey(self, recalibrate: bool, same_slot: bool) -> bool:
+        return (
+            not recalibrate
+            and same_slot
+            and self.cfg.sentry_recheck_ttl_sec > 0
+            and self.cal.ready
+            and self.cal.img_to_mm is not None
+            and self._survey_slot is not None
+            and self._last_survey_mono is not None
+            and (time.monotonic() - self._last_survey_mono) <= self.cfg.sentry_recheck_ttl_sec
+            and self.cal.misses.get(self.cfg.slot_id, 0) == 0
+        )
+
+    async def _fast_slot_check(self) -> Slot | None:
+        trace = self.out.trace
+        status = await self.gw.status(trace)
+        self.gw.check()
+        if status["state"] == "busy":
+            raise Busy("RACK_BUSY", trace, "rack occupied before fast cycle")
+        if status["state"] != "idle" or status["z_is_down"]:
+            raise ValueError("unsafe initial rack state")
+        slots = await self.gw.slots(trace)
+        self.slots = slots
+        slot = slots[self.cfg.slot_id]
+        if slot != self._survey_slot:
+            self.invalidate_survey()
+            return None
+        return slot
+
+    async def _business(
+        self, slot: Slot, *, abort_on_attempt_retry: bool = False
+    ) -> tuple[bool, bool]:
         watcher = asyncio.create_task(self._watch())
         try:
-            before, intent, landed = await self._retry(lambda: self._attempt(slot))
+            if abort_on_attempt_retry:
+                before, intent, landed = await self._attempt(slot)
+            else:
+                before, intent, landed = await self._retry(lambda: self._attempt(slot))
             after = await self._retry(lambda: self._look(slot, "after"))
         finally:
             watcher.cancel()
@@ -211,25 +269,78 @@ class SeeDecideActRunner:
             self.out.log("CALIBRATION_DRIFT", reason="repeated misses")
         return hit, tap
 
-    async def _cycle(self, recalibrate: bool) -> bool:
+    async def _cycle(self, recalibrate: bool, *, same_slot: bool = False) -> bool:
         trace = self.out.trace
-        self.cameras = await self._retry(lambda: self.gw.cameras(trace))
-        slot, patched = await self._retry(lambda: self._survey(recalibrate))
-        if recalibrate:
-            return patched
-        hit, tap = await self._business(slot)
-        if not hit and tap and not patched:
-            slot, patched = await self._retry(self._survey)
-            if patched:
-                self.out.log("retry_after_calibration")
-                hit, _ = await self._business(slot)
+        if not self.cameras:
+            self.cameras = await self._retry(lambda: self.gw.cameras(trace))
+        slot: Slot | None = None
+        surveyed = False
+        patched = False
+        backoff_used = False
+        if self._can_reuse_survey(recalibrate, same_slot):
+            try:
+                slot = await self._fast_slot_check()
+            except (Busy, StaleFrame) as exc:
+                self.invalidate_survey()
+                if self.cfg.busy_retries < 1:
+                    raise
+                self.out.log("backoff", attempt=1, reason=str(exc))
+                await asyncio.sleep(self.cfg.backoff_ms / 1000)
+                backoff_used = True
+            if slot is not None and self._last_survey_mono is not None:
+                self.out.log(
+                    "survey_skipped",
+                    slot=slot.slot_id,
+                    age_s=round(time.monotonic() - self._last_survey_mono, 3),
+                    ttl_s=self.cfg.sentry_recheck_ttl_sec,
+                )
+        if slot is None:
+            slot, patched = await self._retry(
+                lambda: self._survey(recalibrate),
+                start_attempt=1 if backoff_used else 0,
+            )
+            surveyed = True
+            if recalibrate:
+                self.invalidate_survey()
+                return patched
+            self._survey_slot = slot
+            self._last_survey_mono = time.monotonic()
+        if not surveyed:
+            try:
+                hit, tap = await self._business(slot, abort_on_attempt_retry=True)
+            except (Busy, StaleFrame) as exc:
+                self.invalidate_survey()
+                if self.cfg.busy_retries < 1:
+                    raise
+                self.out.log("backoff", attempt=1, reason=str(exc))
+                await asyncio.sleep(self.cfg.backoff_ms / 1000)
+                slot, patched = await self._retry(lambda: self._survey(False), start_attempt=1)
+                surveyed = True
+                self._survey_slot = slot
+                self._last_survey_mono = time.monotonic()
+                hit, tap = await self._business(slot)
+        else:
+            hit, tap = await self._business(slot)
+        if not hit:
+            self.invalidate_survey()
+            if (tap or not surveyed) and not patched:
+                slot, patched = await self._retry(self._survey)
+                if patched:
+                    self.out.log("retry_after_calibration")
+                    hit, _ = await self._business(slot)
+                    if hit:
+                        self._survey_slot = slot
+                        self._last_survey_mono = time.monotonic()
+                    else:
+                        self.invalidate_survey()
         if patched and not hit:
             self.out.log("recovery_failed")
             self.cal.misses[slot.slot_id] = 0
+            self.invalidate_survey()
         return hit
 
-    async def _guarded(self, recalibrate: bool) -> bool:
-        cycle = asyncio.create_task(self._cycle(recalibrate))
+    async def _guarded(self, recalibrate: bool, *, same_slot: bool = False) -> bool:
+        cycle = asyncio.create_task(self._cycle(recalibrate, same_slot=same_slot))
         stop = asyncio.create_task(self.gw.stopped.wait())
         try:
             await asyncio.wait((cycle, stop), return_when=asyncio.FIRST_COMPLETED)
@@ -242,20 +353,30 @@ class SeeDecideActRunner:
 
     async def run_managed(self, trace: str, recalibrate: bool) -> bool:
         """Use the runtime's persistent alarm subscription and supplied trace."""
+        prev_active = self.cal.active_slot_id
+        self.cal.active_slot_id = self.cfg.slot_id
+        allow_same = prev_active == self.cfg.slot_id and not recalibrate
         self.out = Artifacts(self.cfg.artifacts, trace)
         self.out.log("start", slot=self.cfg.slot_id, policy=self.cfg.policy)
-        success = await self._guarded(recalibrate)
+        try:
+            success = await self._guarded(recalibrate, same_slot=allow_same)
+        except Exception:
+            self.invalidate_survey()
+            raise
         self.out.log("finish", success=success)
         return success
 
     async def run(self, count: int | None = None, *, recalibrate: bool = False) -> bool:
+        self.invalidate_survey()
         self.out = Artifacts(self.cfg.artifacts, "tr_" + secrets.token_hex(12))
         try:
             async with self.gw.monitor(self.out.trace):
                 i = 0
                 while True:
+                    same_slot = i > 0 and self.cal.active_slot_id == self.cfg.slot_id
+                    self.cal.active_slot_id = self.cfg.slot_id
                     self.out.log("start", slot=self.cfg.slot_id, policy=self.cfg.policy)
-                    hit = await self._guarded(recalibrate)
+                    hit = await self._guarded(recalibrate, same_slot=same_slot)
                     self.out.log("finish", success=hit)
                     i += 1
                     if recalibrate or (count is not None and i >= count):
@@ -269,9 +390,11 @@ class SeeDecideActRunner:
                         pass
                     self.out = Artifacts(self.cfg.artifacts, "tr_" + secrets.token_hex(12))
         except Alarm as exc:
+            self.invalidate_survey()
             self.out.log("alarm", alarm_trace_id=exc.trace_id, reason=str(exc))
             raise
         except Exception as exc:
+            self.invalidate_survey()
             self.out.log("error", reason=str(exc))
             raise
 

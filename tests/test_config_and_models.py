@@ -53,10 +53,35 @@ def test_contracts():
 
 
 def test_short_taps():
-    assert load_config(preset="virtual").tap_dwell_ms == WeaverConfig().tap_dwell_ms == 80
+    assert load_config(preset="virtual").tap_dwell_ms is None
+    assert WeaverConfig().tap_dwell_ms is None
+    assert WeaverConfig(tap_dwell_ms=80).tap_dwell_ms == 80
     for ms in (59, 151, 1000):
         with pytest.raises(ValidationError):
             WeaverConfig(tap_dwell_ms=ms)
+
+
+def test_sentry_ttl_and_scheduler_aliases():
+    cfg = load_config(preset="virtual")
+    assert cfg.sentry_recheck_ttl_sec == 20.0
+    assert WeaverConfig(sentry_recheck_ttl_sec=0).sentry_recheck_ttl_sec == 0
+    with pytest.raises(ValidationError):
+        WeaverConfig(sentry_recheck_ttl_sec=-0.1)
+    assert (cfg.scheduler.burst_actions_min, cfg.scheduler.burst_actions_max) == (4, 7)
+    assert (cfg.scheduler.burst_min, cfg.scheduler.burst_max) == (4, 7)
+    assert (cfg.scheduler.min_active, cfg.scheduler.max_active) == (2, 2)
+    with pytest.raises(ValidationError):
+        WeaverConfig.model_validate(
+            {"scheduler": {"burst_actions_min": 7, "burst_actions_max": 4}}
+        )
+    with pytest.raises(ValidationError):
+        WeaverConfig.model_validate(
+            {"scheduler": {"cooldown_ms": 9000, "cooldown_max_ms": 8000}}
+        )
+    with pytest.raises(ValidationError):
+        WeaverConfig.model_validate(
+            {"scheduler": {"intra_burst_min_ms": 1000, "intra_burst_max_ms": 500}}
+        )
 
 
 def test_hand_mount_target_z_validation():
