@@ -33,7 +33,15 @@ class SlotState(StrEnum):
     FAULTED = "FAULTED"
 
 
+ExecutionMode = Literal["step_by_step", "hitl_assisted", "autonomous"]
+TargetKind = Literal["web_mock", "magic_cloth", "real_app"]
+
+
 class SlotSnapshot(PowerReading):
+    target_kind: TargetKind = "web_mock"
+    cartridge_id: str = "target_grid"
+    display_label: str = ""
+    default_execution_mode: ExecutionMode = "step_by_step"
     slot_id: str
     state: SlotState = SlotState.IDLE
     failures: int = 0

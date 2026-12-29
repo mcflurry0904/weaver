@@ -1,5 +1,21 @@
 # Weaver 验收记录
 
+## Weaver v2 验收（2026-12-29）
+
+| 里程碑 | 核对范围 | 门禁 |
+| --- | --- | --- |
+| M12 | SQLite 增量建表、五个技能、审批与新鲜度、重启保护 | Ruff、mypy、166 项测试 |
+| M13 | ASGI、SSE、占锁急停、让路和去噪 | Ruff、mypy、173 项测试 |
+| M14 | React 18、Ant Design 5、Vite 和静态入口 | typecheck、build、30 项管理接口测试 |
+| M15 | 真 CLI、本地 HTTP/WS、八机模拟画面、Playwright | 1440×900，浏览器错误 0，急停和复位各 1，龙门冲突 0 |
+| M16 | 旧库迁移、并发复位与急停、延迟的 WS 告警、操作说明 | Ruff、mypy、176 项测试、两组配置校验、TypeScript 和生产构建全部通过 |
+
+本轮 Python 行覆盖率 95%。宏引擎 97%，审批 95%，编排器 95%，仲裁器 100%，v2 API 98%，事件通道 100%，存储 92%，标定 87%。Windows 后台节能限速时，部分依赖真实时钟的测试曾超时。复验仅对本次测试进程请求正常执行速度，并限制数值库线程数。原有测试、时钟和安全时限均未调整。
+
+在根目录激活虚拟环境并按 README 准备前端依赖。执行 `npm --prefix frontend run test:e2e`，验收脚本在回环临时端口启动真实 Weaver 管理服务，使用独立的数据库和相机图像。验证接收快照、分镜回看、模板下发、HITL 放行、切换全托管、硬件急停二次确认、冻结与复位、评测接管与交还、自然语言预览、模拟消息、泳道和 SSE 自动重连。脚本不启动真实机柜，不调用付费模型。
+
+截图在 `artifacts/ui_v2_preview/`，依次为 `01_cockpit_default.png`、`02_hitl_step_approval.png`、`03_floating_queue_expanded.png` 和 `04_estop_confirm_modal.png`。这些文件和构建目录只留在本地。模拟服务的端口和耗时随运行变化，不能作为实机时延或安全认证依据。
+
 ## Wave 2 本轮复验（2026-12-20）
 
 从 c2f32e2 的 98 项测试开始。每个里程碑均执行 Ruff、mypy 和全量 pytest。

@@ -30,6 +30,7 @@ class Work:
     source: str = "scheduler"
     trace: str = field(default_factory=trace_id)
     queued_at: float = field(default_factory=time.monotonic)
+    run_id: str | None = None
 
 
 class _RackGate:
@@ -49,25 +50,41 @@ class _RackGate:
 class RackArbiter:
     """One shared execution window per rack. Waiters hold no lock while frozen."""
 
-    _gates: WeakValueDictionary[str, _RackGate] = WeakValueDictionary()
+    _gates: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], _RackGate] = (
+        WeakValueDictionary()
+    )
 
     def __init__(self, rack_id: str):
-        self.gate = self._gates.setdefault(rack_id, _RackGate())
-        self.lock = self.gate.lock
+        self.rack_id = rack_id
+        self._gate: _RackGate | None = None
         self.queue: list[tuple[Priority, int, Work]] = []
         self.sequence = itertools.count()
         self.changed = asyncio.Event()
         self.frozen = False
 
+    @property
+    def gate(self) -> _RackGate:
+        # CLI 可以在 uvicorn 创建事件循环之前构造服务，首次异步使用时才绑定。
+        if self._gate is None:
+            key = (asyncio.get_running_loop(), self.rack_id)
+            self._gate = self._gates.setdefault(key, _RackGate())
+        return self._gate
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        return self.gate.lock
+
     def freeze(self, value: bool = True) -> None:
         self.frozen = value
         self.changed.set()
-        self.gate.changed.set()
+        if self._gate is not None:
+            self._gate.changed.set()
 
     def submit(self, work: Work) -> None:
         heapq.heappush(self.queue, (work.priority, next(self.sequence), work))
         self.changed.set()
-        self.gate.changed.set()
+        if self._gate is not None:
+            self._gate.changed.set()
 
     @property
     def ready(self) -> bool:

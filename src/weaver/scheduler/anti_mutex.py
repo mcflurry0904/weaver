@@ -53,8 +53,10 @@ class AntiMutexScheduler:
             return round(self.random.uniform(lo, lo + 0.35 * (hi - lo)))
         return round(self.random.triangular(lo + 0.45 * (hi - lo), hi, lo + 0.68 * (hi - lo)))
 
-    def refill(self, now: int) -> None:
-        for s in self.slots.values():
+    def refill(self, now: int, excluded: set[str] | None = None) -> None:
+        for key, s in self.slots.items():
+            if excluded and key in excluded:
+                s.active = False
             s.refresh(now)
         if self.current is not None and not self.slots[self.current].active:
             self.current = None
@@ -63,7 +65,11 @@ class AntiMutexScheduler:
         if count >= self.cfg.min_active:
             return
         wanted = self.random.randint(self.cfg.min_active, self.cfg.max_active)
-        idle = sorted(k for k, s in self.slots.items() if s.data.state == SlotState.IDLE)
+        idle = sorted(
+            k
+            for k, s in self.slots.items()
+            if s.data.state == SlotState.IDLE and (not excluded or k not in excluded)
+        )
         self.random.shuffle(idle)
         # 未服务槽位优先首轮覆盖，久未服务槽位防饿死，其余保持随机顺序。
         idle.sort(key=self._slot_bucket)
@@ -71,8 +77,21 @@ class AntiMutexScheduler:
             self.slots[k].active = True
             self.slots[k].refresh(now)
 
-    def next(self, now: int) -> Work | None:
-        self.refill(now)
+    def prefer(self, key: str, now: int) -> None:
+        """显式宏也消耗会话预算。预览不扣次数。"""
+        if self.current == key and self.remaining:
+            return
+        if key not in self.active and len(self.active) >= self.cfg.max_active:
+            previous = self.slots[self.active[-1]]
+            previous.active = False
+            previous.refresh(now)
+        self.slots[key].active = True
+        self.slots[key].refresh(now)
+        self.current = key
+        self.remaining = self.random.randint(self.cfg.burst_min, self.cfg.burst_max)
+
+    def next(self, now: int, excluded: set[str] | None = None) -> Work | None:
+        self.refill(now, excluded)
         keys = sorted(self.active)
         if not keys:
             return None

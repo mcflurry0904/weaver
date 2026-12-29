@@ -4,7 +4,10 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
+
+if TYPE_CHECKING:
+    from ..macros.review import Review
 
 import numpy as np
 
@@ -53,6 +56,7 @@ class SeeDecideActRunner:
         self.cameras: dict[str, Camera] = {}
         self.slots: dict[str, Slot] = {}
         self.out: Artifacts
+        self.review: Review | None = None
         self.on_change: Callable[[dict[str, float]], None] | None = None
         self._survey_slot: Slot | None = None
         self._last_survey_mono: float | None = None
@@ -61,9 +65,7 @@ class SeeDecideActRunner:
         self._survey_slot = None
         self._last_survey_mono = None
 
-    async def _retry(
-        self, operation: Callable[[], Awaitable[T]], *, start_attempt: int = 0
-    ) -> T:
+    async def _retry(self, operation: Callable[[], Awaitable[T]], *, start_attempt: int = 0) -> T:
         # A retry starts with observation. Never wrap an already accepted action plus verification.
         for attempt in range(start_attempt, self.cfg.busy_retries + 1):
             self.gw.check()
@@ -149,6 +151,8 @@ class SeeDecideActRunner:
         if (await self.gw.slots(trace))[slot.slot_id] != slot:
             raise StaleFrame("slot changed during calibration")
         self._fresh(frame.timestamp_ms)
+        if self.review:
+            self.review.calibration(self.out, result.calibration)
         updated = await self.cal.apply(self.gw, trace, slot, result)
         self.slots[slot.slot_id] = updated
         self.out.log("patched", slot=slot.slot_id, physical_mm=points)
@@ -159,7 +163,7 @@ class SeeDecideActRunner:
             self.gw, self.camera, self.cameras["eye_in_hand"], slot, self.out.trace
         )
         obs = self.policy.observe(self.analyzer, frame, slot)
-        self.out.overlay(stage, obs.image, target=obs.target, cards=obs.cards)
+        self.out.overlay(stage, obs.image)
         self.out.log(
             "hand",
             stage=stage,
@@ -173,6 +177,8 @@ class SeeDecideActRunner:
         before = await self._look(slot, "before")
         self._fresh(before.timestamp_ms)
         intent = self.policy.decide(before, slot)
+        if self.review:
+            intent = self.review.plan(self.out, slot, before, intent)
         if intent is None:
             raise StaleFrame("no actionable target in settled view")
         return before, intent, await self.execute_intent(slot, before, intent)

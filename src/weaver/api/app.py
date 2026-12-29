@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from ..clients.camera import now_ms
 from ..config import WeaverConfig
@@ -15,6 +16,7 @@ from ..ops.circuit_breaker import CircuitState
 from ..runtime.orchestrator import MultiSlotOrchestrator
 from ..scheduler.arbiter import Priority, Work, trace_id
 from ..scheduler.fsm import SlotStateMachine
+from .v2 import routes
 
 
 class TaskRequest(Contract):
@@ -53,6 +55,8 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         ):
             return JSONResponse({"detail": "拒绝跨站操作"}, status_code=403)
         return await call_next(request)
+
+    routes(app, rt)
     root = "/api/v1/racks/{rack_id}"
     single = root + "/slots/{slot_id}"
 
@@ -66,7 +70,13 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             raise HTTPException(404, "unknown slot")
         return rt.slots[slot_id]
 
-    document = Path(__file__).with_name("console.html").read_text(encoding="utf8")
+    dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    if (dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+    index = dist / "index.html"
+    document = (index if index.is_file() else Path(__file__).with_name("console.html")).read_text(
+        encoding="utf8"
+    )
 
     @app.get("/", response_class=HTMLResponse)
     async def console() -> HTMLResponse:
@@ -74,7 +84,7 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             document,
             headers={
                 "Cache-Control": "no-store",
-                "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -111,17 +121,24 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     @app.post(root + "/reset-breaker")
     async def release(rack_id: str, body: Release | None = None) -> dict[str, Any]:
         rack(rack_id)
-        if not rt.connected or rt.breaker.state != CircuitState.CIRCUIT_OPEN:
+        if (
+            rt.owner
+            or rt.stopping
+            or not rt.connected
+            or rt.breaker.state != CircuitState.CIRCUIT_OPEN
+        ):
             raise HTTPException(409, "requires connected open circuit")
         if not await rt.breaker.recover(manual=True, reset=bool(body and body.reset)):
             raise HTTPException(409, "unsafe rack")
+        rt.broadcast()
         return rt.status()
 
     @app.post(single + "/tasks", status_code=202)
     async def enqueue(rack_id: str, slot_id: str, body: TaskRequest) -> dict[str, str]:
         s = slot(rack_id, slot_id).data
         if (
-            s.paused
+            slot_id in rt.macros.reserved()
+            or s.paused
             or s.hot
             or ((s.drift or s.faulted) and body.kind != "recalibrate")
             or not rt.ready
@@ -130,15 +147,19 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         w = Work(slot_id, Priority.HIGH, body.kind, body.policy, "api")
         await rt.store.log(rt.rack, slot_id, w.trace, "queued", **body.model_dump())
         rt.arb.submit(w)
+        rt.broadcast()
         return {"trace_id": w.trace}
 
     @app.post(root + "/{command}")
     async def rack_control(rack_id: str, command: Literal["pause", "resume"]) -> dict[str, Any]:
         rack(rack_id)
+        if rt.owner:
+            raise HTTPException(409, "评测让路中")
         rt.breaker.paused = command == "pause"
         rt.arb.changed.set()
         await rt.breaker.persist()
         await rt.store.log(rt.rack, None, trace_id(), command)
+        rt.broadcast()
         return rt.status()
 
     @app.post(single + "/{command}")
@@ -146,9 +167,12 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         rack_id: str, slot_id: str, command: Literal["pause", "resume"]
     ) -> SlotSnapshot:
         f = slot(rack_id, slot_id)
+        if rt.owner:
+            raise HTTPException(409, "评测让路中")
         f.pause(command == "pause", now_ms())
         await rt.store.save_slot(rt.rack, f.data)
         await rt.store.log(rt.rack, slot_id, trace_id(), command)
+        rt.slot_event(slot_id)
         return f.data
 
     @app.get("/api/v1/traces")

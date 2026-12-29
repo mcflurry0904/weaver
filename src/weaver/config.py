@@ -92,7 +92,13 @@ class ApiConfig(Contract):
     port: int = Field(default=8790, ge=1, le=65535)
 
 
+class EcosystemConfig(Contract):
+    eval_url: str = Field(default="http://127.0.0.1:8780", pattern=r"^https?://[^/\s]+")
+    arena_url: str = Field(default="http://127.0.0.1:8791", pattern=r"^https?://[^/\s]+")
+
+
 class WeaverConfig(Contract):
+    ecosystem: EcosystemConfig = Field(default_factory=EcosystemConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     power_thermal: PowerConfig = Field(default_factory=PowerConfig)
     circuit_breaker: BreakerConfig = Field(default_factory=BreakerConfig)

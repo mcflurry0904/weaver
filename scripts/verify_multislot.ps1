@@ -4,6 +4,7 @@ Push-Location (Resolve-Path "$PSScriptRoot/..")
 $oldPort=$env:WEAVER_API_PORT
 $oldGateway=$env:LOOM_GATEWAY_URL
 $oldConfig=$env:WEAVER_CONFIG
+$oldPath=$env:PATH
 try {
     $env:WEAVER_API_PORT="8790"
     $env:LOOM_GATEWAY_URL="http://127.0.0.1:8760"
@@ -21,10 +22,16 @@ try {
     if ($LASTEXITCODE) {throw "类型检查失败"}
     & $python -m pytest -v -s --tb=short --cov=weaver --cov-report=term-missing --cov-fail-under=85
     if ($LASTEXITCODE) {throw "测试或覆盖率未达标"}
-    & $python scripts/check_console.py
+    $env:PATH="$(Resolve-Path '.venv/Scripts');$env:PATH"
+    & npm.cmd --prefix frontend run typecheck
+    if ($LASTEXITCODE) {throw "前端类型检查失败"}
+    & npm.cmd --prefix frontend run build
+    if ($LASTEXITCODE) {throw "前端构建失败"}
+    & $python scripts/verify_ui_v2.py
     if ($LASTEXITCODE) {throw "控制台交互验收失败"}
-    Write-Output "多槽离线复验通过，截图已放到 artifacts/console-1440.png 和 console-390.png"
+    Write-Output "多槽离线复验通过，截图见 artifacts/ui_v2_preview/"
 } finally {
+    $env:PATH=$oldPath
     $env:WEAVER_API_PORT=$oldPort
     $env:LOOM_GATEWAY_URL=$oldGateway
     $env:WEAVER_CONFIG=$oldConfig

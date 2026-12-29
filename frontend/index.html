@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Weaver · 机柜操控台</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --ant-color-primary: #1865dc;
+      }
+      .help {
+        max-width: 42em;
+        margin: 12vh auto;
+        font: 16px/1.9 system-ui;
+        color: #243455;
+      }
+      .help h1 {
+        color: var(--ant-color-primary);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript
+      ><section class="help">
+        <h1>Weaver · 槽位监控</h1>
+        <p>
+          控制台基于 Ant Design，交互需要启用
+          JavaScript。机柜与机位支持暂停机柜、暂停槽位和恢复。底层手控可按默认策略注入任务，任务队列支持进度查看。解除熔断前请检查现场安全，再选择“确认复位并解除”。
+        </p>
+        <p>
+          运行轨迹可在本机查看，开发者可使用
+          <code>fetch('/api/v1/traces')</code>。刷新叠图可访问
+          <code>/api/v1/slots/{slot_id}/latest-overlay.png</code>。
+        </p>
+      </section></noscript
+    >
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

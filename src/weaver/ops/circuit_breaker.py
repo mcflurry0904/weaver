@@ -64,6 +64,8 @@ class AlarmCircuitBreaker:
                 for i in range(1 if manual else min(2, self.cfg.max_reset_attempts)):
                     if not manual:
                         await asyncio.sleep(self.cfg.backoff_ms * 2**i / 1000)
+                    if self.state != CircuitState.RECOVERING:
+                        return False
                     generation = self.generation
                     trace = trace_id()
                     try:

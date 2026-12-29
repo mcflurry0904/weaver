@@ -5,11 +5,27 @@ from typing import Any
 import aiosqlite
 
 from ..clients.camera import now_ms
+from ..macros.models import MacroRun
 from ..models import SlotSnapshot
+from . import timeline
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS handoff(rack TEXT PRIMARY KEY, owner TEXT);
+CREATE TABLE IF NOT EXISTS macro_runs(
+ run_id TEXT PRIMARY KEY, rack_id TEXT, slot_id TEXT, status TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS macro_queue ON macro_runs(rack_id,status);
+CREATE TABLE IF NOT EXISTS macro_goals(run_id TEXT PRIMARY KEY, data TEXT);
+CREATE TABLE IF NOT EXISTS macro_steps(step_id TEXT PRIMARY KEY,run_id TEXT,ordinal INTEGER,data TEXT);
+CREATE TABLE IF NOT EXISTS hitl_decisions(run_id TEXT, ordinal INTEGER,data TEXT,PRIMARY KEY(run_id,ordinal));
+-- 一次写入同时更新主记录、步骤和审批，断电也不会留下半次授权。
+CREATE TRIGGER IF NOT EXISTS macro_materialize AFTER INSERT ON macro_runs BEGIN
+ INSERT OR REPLACE INTO macro_goals VALUES(new.run_id,json_extract(new.data,'$.goal'));
+ INSERT OR REPLACE INTO macro_steps SELECT json_extract(value,'$.step_id'),new.run_id,key,value
+ FROM json_each(new.data,'$.steps');
+ INSERT OR IGNORE INTO hitl_decisions SELECT new.run_id,key,value FROM json_each(new.data,'$.decisions');
+END;
 CREATE TABLE IF NOT EXISTS slots(
  rack TEXT, slot TEXT, data TEXT NOT NULL, PRIMARY KEY(rack,slot));
 CREATE TABLE IF NOT EXISTS racks(
@@ -58,6 +74,42 @@ class StateStore:
             return bool(await self.db.execute_fetchall("SELECT 1"))
         except (ValueError, aiosqlite.Error):
             return False
+
+    async def handoff(self, rack: str) -> str | None:
+        rows = await self._conn().execute_fetchall(
+            "SELECT owner FROM handoff WHERE rack=?", (rack,)
+        )
+        return next((r[0] for r in rows), None)
+
+    async def set_handoff(self, rack: str, owner: str | None) -> None:
+        await self._conn().execute("INSERT OR REPLACE INTO handoff VALUES(?,?)", (rack, owner))
+
+    async def timeline(self, rack: str, slot: str, limit: int) -> list[dict[str, Any]]:
+        return await timeline.timeline(self._conn(), rack, slot, limit)
+
+    async def history(self, rack: str, slot: str, limit: int) -> list[dict[str, Any]]:
+        return await timeline.history(self._conn(), rack, slot, limit)
+
+    async def swimlane(self, rack: str, seconds: int) -> list[dict[str, Any]]:
+        now = now_ms()
+        return await timeline.swimlane(self._conn(), rack, now - seconds * 1000, now)
+
+    async def save_runs(self, runs: list[MacroRun]) -> None:
+        await self._conn().execute(
+            """INSERT OR REPLACE INTO macro_runs
+            SELECT json_extract(value,'$.run_id'),json_extract(value,'$.rack_id'),
+            json_extract(value,'$.slot_id'),json_extract(value,'$.status'),value FROM json_each(?)""",
+            (json.dumps([r.model_dump() for r in runs], allow_nan=False),),
+        )
+
+    async def macro_runs(self, rack: str, run_id: str | None = None) -> list[MacroRun]:
+        rows = await self._conn().execute_fetchall(
+            """SELECT data FROM macro_runs WHERE rack_id=? AND
+            ((? IS NULL AND status IN ('QUEUED','APPROVED','AWAITING_APPROVAL','RUNNING')) OR run_id=?)
+            ORDER BY json_extract(data,'$.position')""",
+            (rack, run_id, run_id),
+        )
+        return [MacroRun.model_validate_json(row[0]) for row in rows]
 
     async def save_slot(self, rack: str, s: SlotSnapshot) -> None:
         await self._conn().execute(

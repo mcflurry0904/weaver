@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -47,6 +48,7 @@ class GatewayClient:
         self.alarm: Alarm | None = None
         self.stopped = asyncio.Event()
         self.power_supported: bool | None = None
+        self.local_stops: deque[str] = deque(maxlen=64)
         self.before_motion: Callable[[], None] | None = None
 
     def trip(self, exc: Alarm) -> None:
@@ -124,7 +126,7 @@ class GatewayClient:
                 async with connect(self.ws, proxy=None, close_timeout=1) as socket:
                     yield "connected"
                     async for event in self.events(socket):
-                        if event.type == "hardware.alarm":
+                        if event.type == "hardware.alarm" and not self.stop_echo(event):
                             self.trip(Alarm(event.type, event.trace_id, str(event.payload)))
                         yield event
             except (WebSocketException, OSError, ValueError) as exc:
@@ -174,6 +176,14 @@ class GatewayClient:
 
     async def estop(self, trace: str, reason: str) -> dict[str, Any]:
         return await self.request("POST", "estop", trace, {"reason": reason})
+
+    def stop_echo(self, event: Event) -> bool:
+        """本机已锁定的急停可能在人工复位后才收到同一 trace 的 WS 回声。"""
+        return (
+            event.type == "hardware.alarm"
+            and event.payload.get("source") == "manual"
+            and event.trace_id in self.local_stops
+        )
 
     async def reset(self, trace: str, home: bool = False) -> dict[str, Any]:
         return await self.request("POST", "reset", trace, {"home": home})
