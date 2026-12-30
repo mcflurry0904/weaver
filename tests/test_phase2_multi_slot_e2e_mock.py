@@ -3,11 +3,13 @@
 import asyncio
 import json
 import math
+from contextlib import asynccontextmanager
 from itertools import groupby
 
 import cv2
 import httpx
 import numpy as np
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from test_analyzer_and_policies import feed, grid
@@ -17,8 +19,10 @@ from test_runner_e2e_mock import Rack
 from weaver.api.app import create_app
 from weaver.clients.camera import now_ms
 from weaver.models import Slot
+from weaver.ops.circuit_breaker import CircuitState
 from weaver.runtime.orchestrator import MultiSlotOrchestrator
 from weaver.scheduler.arbiter import trace_id
+from weaver.storage.store import StateStore
 
 BASE = "/api/v1/racks/rack_01"
 KEYS = [f"phone_{i:02}" for i in range(1, 9)]
@@ -44,6 +48,7 @@ class Matrix(Rack):
         self.max_charging = self.collisions = self.resets = 0
         self.occupied = self.reset_failure = False
         self.alarmed = False
+        self.writes = []
 
     async def emit(self, kind="power.telemetry"):
         payload = (
@@ -65,6 +70,8 @@ class Matrix(Rack):
     async def rest(self, req):
         path = req.match_info["path"]
         trace = req.headers["X-Loom-Trace-Id"]
+        if req.method != "GET":
+            self.writes.append(path)
 
         def ok(**data):
             return web.json_response(dict(trace_id=trace, **data))
@@ -74,6 +81,8 @@ class Matrix(Rack):
                 dict(error=dict(trace_id=trace, code=code, message="fail")), status=409
             )
 
+        if path == "status" and self.alarmed:
+            return ok(state="alarm", last_alarm="E_STOP", z_is_down=False)
         if path == "slots":
             return ok(slots=[s.model_dump() for s in self.matrix.values()])
         if path == "power":
@@ -160,14 +169,15 @@ async def wait(predicate):
             await asyncio.sleep(0.01)
 
 
-async def test_matrix(slot, tmp_path):
+@pytest.fixture
+async def matrix(slot, tmp_path):
     m = Matrix(slot)
     app = web.Application()
     app.router.add_get("/ws/v1/racks/rack_01/events", m.events)
     app.router.add_route("*", BASE + "/{path:.*}", m.rest)
     app.router.add_get("/api/cameras/{name}/snapshot.jpg", m.snapshot)
     async with TestServer(app) as server:
-        cfg = m.cfg = config(
+        m.cfg = config(
             gateway_url=str(server.make_url("/")).rstrip("/"),
             artifacts=tmp_path,
             storage={"path": tmp_path / "test.db"},
@@ -184,16 +194,63 @@ async def test_matrix(slot, tmp_path):
             settle_ms=2,
             poll_ms=2,
         )
-        rt = MultiSlotOrchestrator(cfg)
-        await rt.start()
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=create_app(cfg, rt)),
-                base_url="http://127.0.0.1:8790",
-            ) as api:
-                await exercise(m, rt, api)
-        finally:
-            await rt.close()
+        yield m
+
+
+@asynccontextmanager
+async def serve(cfg):
+    rt = MultiSlotOrchestrator(cfg)
+    app = create_app(cfg, rt)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8790"
+        ) as api,
+    ):
+        yield rt, api
+
+
+@pytest.mark.parametrize("saved", [CircuitState.CIRCUIT_OPEN, "OPEN"])
+@pytest.mark.parametrize("alarmed", [False, True])
+async def test_cold_start_with_open_breaker(matrix, saved, alarmed):
+    cfg = matrix.cfg
+    store = StateStore(cfg.storage.path)
+    await store.open()
+    try:
+        await store.save_rack(cfg.rack_id, False, saved)
+    finally:
+        await store.close()
+
+    matrix.alarmed = alarmed
+    async with serve(cfg) as (rt, api):
+        await wait(lambda: rt.connected)
+        # 让电量检查通过，确认阻止调度的是熔断锁。
+        matrix.power[KEYS[0]]["battery_pct"] = 10
+        await matrix.emit()
+        await wait(lambda: rt.power_checked)
+        await asyncio.sleep(0.12)
+
+        response = await api.get("/health")
+        assert response.status_code == 200
+        health = response.json()
+        assert health["healthy"] is True and health["breaker"] == "OPEN"
+        assert health["connected"] is True and health["fatal"] is False
+        assert (await api.get("/")).status_code == 200
+        assert await rt.store.rack(rt.rack) == (False, saved)
+        assert rt.breaker.state == CircuitState.CIRCUIT_OPEN
+        assert not rt.ready and rt.arb.frozen and rt.gw.stopped.is_set()
+        assert not rt.arb.queue and rt.current is None
+        assert (await api.post(BASE + "/slots/phone_01/tasks", json={})).status_code == 409
+        assert matrix.writes == []
+
+        result = await api.post(BASE + "/reset-breaker", json={"reset": True})
+        assert result.json()["breaker"] == "CLOSED" and matrix.resets == 1
+        await wait(lambda: matrix.calls)
+
+
+async def test_matrix(matrix):
+    async with serve(matrix.cfg) as (rt, api):
+        await exercise(matrix, rt, api)
 
 
 async def exercise(m, rt, api):
@@ -277,6 +334,8 @@ async def exercise(m, rt, api):
     automatic_resets = m.resets
     circuit = (await api.get(BASE)).json()["breaker"]
     assert circuit == "CIRCUIT_OPEN"
+    health = (await api.get("/health")).json()
+    assert health["healthy"] is True and health["breaker"] == "OPEN"
     assert (await api.post(BASE + "/slots/" + a + "/tasks", json={})).status_code == 409
     m.reset_failure = False
     await api.post(BASE + "/pause")

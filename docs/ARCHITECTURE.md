@@ -88,7 +88,8 @@ SQLite WAL 的 racks、slots 保存最新快照，events 按 trace_id 索引调�
 | 方法 | 本机路径 | 用途 |
 | --- | --- | --- |
 | GET | / | Vite 构建的 Web 控制台 |
-| GET | /health、/api/v1/racks、/api/v1/racks/{rack_id} | 健康、机柜连接、活跃集合、队列与熔断 |
+| GET | /health | 数据库可用、网关已连接且无后台致命错误时，`healthy` 为真。熔断锁定时仍可打开控制台，`breaker` 为 `OPEN` |
+| GET | /api/v1/racks、/api/v1/racks/{rack_id} | 机柜连接、活跃集合、队列与熔断。锁定时 `breaker` 为 `CIRCUIT_OPEN`，`ready` 为假 |
 | GET | /api/v1/racks/{rack_id}/slots、其下的 /{slot_id} | FSM、失败计数、电量温度和最近 trace |
 | POST | 机柜或单槽路径下的 /pause、/resume | 人工暂停与恢复 |
 | POST | 机柜路径下的 /reset-breaker | 人工解除，可选 reset 布尔值 |

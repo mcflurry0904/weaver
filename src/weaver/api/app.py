@@ -92,8 +92,10 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     @app.get("/health")
     async def health() -> dict[str, Any]:
         db = await rt.store.healthy()
+        state = rt.breaker.state
         return dict(
-            healthy=db and rt.connected and rt.breaker.state == CircuitState.CLOSED,
+            healthy=db and rt.connected and not rt.fatal,
+            breaker="OPEN" if state == CircuitState.CIRCUIT_OPEN else state.value,
             database=db,
             connected=rt.connected,
             fatal=rt.fatal,

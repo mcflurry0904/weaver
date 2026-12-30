@@ -39,9 +39,26 @@ async def admin(tmp_path):
     await rt.close()
 
 
+@pytest.mark.parametrize(
+    ("database", "fatal", "healthy"),
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+async def test_health_while_connected(admin, database, fatal, healthy):
+    c, rt = admin
+    if not database:
+        await rt.store.close()
+    rt.fatal = fatal
+    health = (await c.get("/health")).json()
+    assert health["healthy"] is healthy
+    assert health["database"] is database
+    assert health["connected"] is True
+    assert health["fatal"] is fatal
+    assert health["breaker"] == "CLOSED"
+    assert health["version"]
+
+
 async def test_controls(admin, monkeypatch):
     c, rt = admin
-    assert (await c.get("/health")).json()["healthy"]
     rt.cfg.scheduler.policies.update(phone_01="feed_scroll", phone_99="target_grid")
     rack = (await c.get(BASE)).json()
     assert (await c.get("/api/v1/racks")).json() == [rack]
@@ -68,6 +85,8 @@ async def test_controls(admin, monkeypatch):
     url = BASE + "/reset-breaker"
     assert (await c.post(url)).status_code == 409
     rt.alarm(Alarm("RACK_ALARMED", "a", "test"))
+    health = (await c.get("/health")).json()
+    assert health["healthy"] is True and health["breaker"] == "RECOVERING"
     await rt.breaker.recover()
 
     async def status(trace):
