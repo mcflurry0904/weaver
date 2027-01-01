@@ -15,13 +15,23 @@ from ..artifacts import Artifacts
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Busy, GatewayClient
 from ..config import WeaverConfig
-from ..models import ActionIntent, Camera, Move, Point, ScreenObservation, Slot, Tap, Verification
+from ..models import (
+    ActionIntent,
+    Camera,
+    Move,
+    Point,
+    ScreenObservation,
+    Slot,
+    Swipe,
+    Tap,
+    Verification,
+)
 from ..policies.base import TaskPolicy
 from ..policies.web_mock_feed import FeedPolicy
 from ..policies.web_mock_target import TargetPolicy
 from ..vision.analyzer import ScreenAnalyzer
 from ..vision.calibrator import DriftCalibrator, OrientationAnomaly, UnsafeCalibration
-from ..vision.geometry import check_touch, homography, project
+from ..vision.geometry import canvas_size, check_touch, homography, project, rectangle, rectify
 
 T = TypeVar("T")
 
@@ -110,6 +120,7 @@ class SeeDecideActRunner:
                 await asyncio.sleep(self.cfg.settle_ms / 1000)
         frame = await self.camera.wait(camera, now_ms(), trace)
         if any(watcher.occluded(frame, s) for s in relevant):
+            watcher.update(frame, all_slots, self.cal.img_to_mm)
             await self.gw.action(
                 trace,
                 Move(
@@ -119,10 +130,11 @@ class SeeDecideActRunner:
             await asyncio.sleep(self.cfg.settle_ms / 1000)
             frame = await self.camera.wait(camera, now_ms(), trace)
         try:
-            h = self.cal.initialize(frame, list(slots.values()))
-            changes = watcher.update(frame, list(slots.values()), h)
+            h = self.cal.initialize(frame, all_slots)
             result = self.cal.measure(frame, slot)
+            watcher.readings[slot.slot_id] = result
         except UnsafeCalibration as exc:
+            watcher.readings.pop(slot.slot_id, None)
             if isinstance(exc, OrientationAnomaly):
                 self.out.log(
                     exc.code,
@@ -133,6 +145,8 @@ class SeeDecideActRunner:
                 )
             self.out.overlay("rejected", frame.image)
             raise
+        finally:
+            changes = watcher.update(frame, all_slots, self.cal.img_to_mm)
         points = result.calibration.physical_mm
         if self.on_change:
             self.on_change(changes)
@@ -151,9 +165,14 @@ class SeeDecideActRunner:
         if (await self.gw.slots(trace))[slot.slot_id] != slot:
             raise StaleFrame("slot changed during calibration")
         self._fresh(frame.timestamp_ms)
+        size = canvas_size(slot.screen_resolution, 360)
+        crop = rectify(frame.image, project(np.linalg.inv(h), points), size)
+        self.out.overlay("observe", crop)
+        self.out.overlay("preview", crop, quad=rectangle(size))
         if self.review:
             self.review.calibration(self.out, result.calibration)
         updated = await self.cal.apply(self.gw, trace, slot, result)
+        watcher.readings.pop(slot.slot_id, None)
         self.slots[slot.slot_id] = updated
         self.out.log("patched", slot=slot.slot_id, physical_mm=points)
         return updated, True
@@ -179,6 +198,8 @@ class SeeDecideActRunner:
         intent = self.policy.decide(before, slot)
         if self.review:
             intent = self.review.plan(self.out, slot, before, intent)
+        elif isinstance(intent, Tap | Swipe):
+            self.out.preview(before, slot, intent)
         if intent is None:
             raise StaleFrame("no actionable target in settled view")
         return before, intent, await self.execute_intent(slot, before, intent)
@@ -191,6 +212,9 @@ class SeeDecideActRunner:
             raise ValueError("slot changed, refusing stale intent")
         if not isinstance(intent, Move):
             check_touch(slot, intent)
+        if self.review:
+            # 核对槽位期间审批策略可能收紧，发给网关之前按最新策略复核。
+            self.review.check(intent.model_dump(mode="json"), self.review.risk)
         self.out.log("intent", intent=intent.model_dump(mode="json"))
         self._fresh(before.timestamp_ms)
         result = await self.gw.action(trace, intent)

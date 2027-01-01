@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .clients.camera import now_ms
-from .models import ActionIntent, Image, Point, ScreenObservation, Swipe, Tap, Verification
+from .models import ActionIntent, Image, Point, ScreenObservation, Slot, Swipe, Tap, Verification
 
 
 class Artifacts:
@@ -42,6 +42,31 @@ class Artifacts:
         name = f"{self.index:02}-{stage}.png"
         (self.path / name).write_bytes(cv2.imencode(".png", im)[1].tobytes())
         self.log("snapshot", stage=stage, file=name, target=target, cards=cards)
+
+    def preview(self, obs: ScreenObservation, slot: Slot, intent: Tap | Swipe) -> None:
+        """只在副本上标注当前意图。前后原图独立留档，不从拼图反裁。"""
+        image = obs.image.copy()
+
+        def point(xy: Point) -> tuple[int, int]:
+            x, y = obs.from_screen(slot, xy)
+            return round(x), round(y)
+
+        color = (250, 100, 12)
+        if isinstance(intent, Tap):
+            xy = point(intent.pixel_xy)
+            cv2.circle(image, xy, 32, color, 2, cv2.LINE_AA)
+            cv2.drawMarker(image, xy, color, markerSize=24, thickness=2)
+        else:
+            cv2.arrowedLine(
+                image,
+                point(intent.start_px),
+                point(intent.end_px),
+                color,
+                4,
+                cv2.LINE_AA,
+                tipLength=0.12,
+            )
+        self.overlay("preview", image)
 
     def comparison(
         self,

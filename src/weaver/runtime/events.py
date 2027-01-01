@@ -24,7 +24,7 @@ class EventHub:
             if wanted and slot and slot != wanted:
                 continue
             if q.full():
-                if kind in ("slot.telemetry", "gantry.updated"):
+                if kind in ("slot.telemetry", "gantry.updated", "sentry.updated"):
                     continue
                 del self.listeners[q]
                 while not q.empty():

@@ -1,4 +1,4 @@
-"""只在回环地址启动模拟网关、Weaver CLI 与本机无头 Chrome。"""
+"""仅在回环地址联调八机模拟网关、Weaver CLI、真实魔法布服务与无头 Chrome。"""
 
 import asyncio
 import json
@@ -8,24 +8,115 @@ import shutil
 import socket
 import sys
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+import cv2
 import httpx
+import numpy as np
+import uvicorn
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from weaver.clients.camera import now_ms
-from weaver.models import CalibrationPoints, Slot, SlotSnapshot
-from weaver.storage.store import StateStore
+from weaver.models import CalibrationPoints, Slot
 from weaver.vision.geometry import rectangle
 
 ROOT = Path(__file__).resolve().parents[1]
+PROVIDERS = "/api/v1/cloths/providers"
+PHONE = "/slots/phone_01"
 sys.path.insert(0, str(ROOT / "tests"))
 from test_phase2_multi_slot_e2e_mock import BASE, KEYS, Matrix, config  # noqa: E402
 
 
+@asynccontextmanager
+async def cloth_service(client):
+    # 只读载入同级仓库。绕开宿主机的 YAML 和环境变量，测试绝不能触碰真实设备。
+    source = ROOT.parent / "magic-cloth"
+    if not (source / "service" / "app.py").is_file():
+        raise RuntimeError("UI 联调需要同级目录 ../magic-cloth/service")
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(source))
+    try:
+        from service.app import create_app
+        from service.config import ServiceConfig
+    finally:
+        sys.path.pop(0)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        cfg = ServiceConfig(
+            port=sock.getsockname()[1],
+            weaver_url=str(client.base_url),
+            heartbeat_interval_s=1,
+            slot_bindings={key: {"backend": "mock"} for key in KEYS},
+        )
+        app = create_app(cfg)
+        calls = []
+
+        @app.middleware("http")
+        async def log_calls(request, call_next):
+            result = await call_next(request)
+            calls.append((request.method, request.url.path, result.status_code))
+            return result
+
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(20):
+                while not server.started or not (
+                    providers := (await client.get(PROVIDERS)).raise_for_status().json()
+                ):
+                    await asyncio.sleep(0.1)
+            assert len(providers) == 1 and providers[0]["online"]
+            assert providers[0]["provider_id"] == cfg.provider_id
+            yield
+            renewed = (await client.get(PROVIDERS)).raise_for_status().json()[0]
+            assert renewed["online"] and renewed["expires_at_ms"] > providers[0]["expires_at_ms"]
+            assert calls == [
+                ("POST", "/api/v1" + PHONE + "/mount", 200),
+                ("POST", "/api/v1" + PHONE + "/unmount", 200),
+            ], calls
+        finally:
+            server.should_exit = True
+            await task
+        assert (await client.get(PROVIDERS)).raise_for_status().json() == []
+        print(
+            json.dumps(
+                dict(provider=cfg.provider_id, heartbeat=True, requests=calls, deregistered=True)
+            )
+        )
+
+
 class Demo(Matrix):
     stopped = 0
+
+    def hand_image(self, k):
+        image = super().hand_image(k)
+        if k in KEYS[::2]:
+            # 数字只随模拟网关实际收到的点击更新，便于肉眼核对前后帧。
+            n = self.counts[k]
+            ink = (191, 99, 19)
+            cv2.circle(image, (180, 400), 40, (219, 128, 32), 3, cv2.LINE_AA)
+            cv2.circle(image, (180, 400), 9, ink, -1, cv2.LINE_AA)
+            cv2.putText(image, "TARGET", (20, 61), 0, 0.58, ink, 2, cv2.LINE_AA)
+            cv2.putText(image, f"{n:02}", (135, 625), 0, 2.2, ink, 4, cv2.LINE_AA)
+            for i in range(10):
+                color = ink if i < n % 10 else (225, 218, 207)
+                cv2.circle(image, (72 + i * 24, 680), 6, color, -1, cv2.LINE_AA)
+        return image
+
+    def sentry_image(self):
+        # 同一机位的手眼图与俯视图使用同一画面，桌板和手机边框也进入相机 JPEG。
+        image = np.full((1200, 1200, 3), (184, 171, 159), np.uint8)
+        for key, corners in self.physical.items():
+            (x, y), _, (r, b), _ = np.rint(corners * 3).astype(int)
+            cv2.rectangle(image, (x - 10, y - 10), (r + 10, b + 10), (66, 56, 49), -1)
+            cv2.rectangle(image, (x - 5, y - 5), (r + 5, b + 5), (32, 25, 22), -1)
+            image[y : b + 1, x : r + 1] = cv2.resize(
+                self.hand_image(key), (r - x + 1, b - y + 1), interpolation=cv2.INTER_AREA
+            )
+        return image
 
     async def rest(self, req):
         path = req.match_info["path"]
@@ -110,31 +201,23 @@ async def exercise(gw, folder):
         frame_timeout_s=10,
         max_age_ms=2000,
         poll_ms=5,
-        ecosystem=dict(eval_url=gw.url, arena_url="http://127.0.0.1:1"),
     )
-    # 预置非运动类演示档案；所有动作、相机和审核记录由服务生成。
-    store = StateStore(cfg.storage.path)
-    await store.open()
-    for slot in KEYS[-2:]:
-        await store.save_slot(
-            cfg.rack_id,
-            SlotSnapshot(
-                slot_id=slot,
-                target_kind="magic_cloth",
-                cartridge_id="qq" if slot == KEYS[-2] else "keyboard_dojo",
-            ),
-        )
-    await store.close()
     config_file = folder / "ui.json"
     config_file.write_text(cfg.model_dump_json(), encoding="utf8")
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in {"LOOM_GATEWAY_URL", "WEAVER_API_PORT", "VOLCENGINE_API_KEY", "WEAVER_CONFIG"}
+        if k not in {
+            "LOOM_GATEWAY_URL",
+            "WEAVER_API_PORT",
+            "WEAVER_AUTOSTART",
+            "VOLCENGINE_API_KEY",
+            "WEAVER_CONFIG",
+        }
     }
     env["OPENCV_FOR_THREADS_NUM"] = "2"
     env["OPENBLAS_NUM_THREADS"] = "1"
-    exe = shutil.which("weaver")
+    exe = shutil.which("weaver", path=str(Path(sys.executable).parent)) or shutil.which("weaver")
     assert exe
     service = await asyncio.create_subprocess_exec(
         exe,
@@ -150,6 +233,8 @@ async def exercise(gw, folder):
     try:
         async with asyncio.timeout(360), httpx.AsyncClient(base_url=url, trust_env=False) as c:
             while True:
+                if service.returncode is not None:
+                    raise RuntimeError("Weaver 提前退出")
                 try:
                     if (await c.get("/health")).json()["healthy"]:
                         break
@@ -158,22 +243,23 @@ async def exercise(gw, folder):
                 await asyncio.sleep(0.12)
             while not (await c.get(BASE)).json()["ready"]:
                 await asyncio.sleep(0.1)
-            for _ in range(4):
-                (await c.post(BASE + "/slots/phone_01/tasks", json={})).raise_for_status()
-            while gw.counts["phone_01"] < 4 or (await c.get(BASE)).json()["queue_length"] > 1:
-                await asyncio.sleep(0.15)
-            browser = await asyncio.create_subprocess_exec(
-                "node", "e2e/cockpit.mjs", url, cwd=ROOT / "frontend", env=env
-            )
-            if await browser.wait():
-                raise RuntimeError("浏览器验收失败")
-            assert gw.stopped == gw.resets == 1 and not gw.collisions
-            # 结束前先排空在途动作，避免子进程退出时重置模拟网关的连接。
-            (
-                await c.post(
-                    BASE + "/eval-handoff", json={"enabled": True, "owner": "loom-eval"}, timeout=45
+            async with cloth_service(c):
+                # 实际 serve 进程已经接收遥测和 Provider 目录，尚未发过任何写请求。
+                await asyncio.sleep(0.35)
+                health = (await c.get("/health")).raise_for_status().json()
+                assert health["standby"] and not health["auto_cruise_enabled"]
+                assert not gw.writes and not gw.calls
+                print(json.dumps(dict(standby=True, startup_writes=len(gw.writes))))
+                browser = await asyncio.create_subprocess_exec(
+                    "node", "e2e/cockpit.mjs", url, cwd=ROOT / "frontend", env=env
                 )
-            ).raise_for_status()
+                if await browser.wait():
+                    raise RuntimeError("浏览器验收失败")
+                assert gw.stopped == gw.resets == 1 and not gw.collisions
+                # 结束前先软暂停并排空在途动作，再由 Provider 生命周期自动注销。
+                (await c.post(BASE + "/pause", timeout=45)).raise_for_status()
+                while (await c.get(BASE)).json()["running"]:
+                    await asyncio.sleep(0.1)
             await gw.ws.close()
             print(json.dumps(dict(estops=gw.stopped, resets=gw.resets, collisions=gw.collisions)))
     finally:
@@ -200,6 +286,7 @@ async def exercise(gw, folder):
 
 
 async def main():
+    cv2.setNumThreads(2)
     (ROOT / "artifacts").mkdir(exist_ok=True)
     slot = Slot(
         slot_id=KEYS[0],

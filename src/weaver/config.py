@@ -16,11 +16,13 @@ class HandMount(Contract):
     fov_deg: float = Field(gt=0, lt=180)
     plane_z_mm: float = Field(ge=0)
     target_z_mm: float = Field(default=0.0, ge=0)
+    target_offset_mm: tuple[float, float] = (0.0, 0.0)
     hover_dx_mm: float = 0
     hover_dy_mm: float = 0
 
 
 class SchedulerConfig(Contract):
+    autostart: bool = False
     min_active: PositiveInt = 2
     max_active: PositiveInt = 2
     burst_min: PositiveInt = Field(
@@ -65,6 +67,7 @@ class SchedulerConfig(Contract):
 class PowerConfig(Contract):
     start_pct: float = Field(default=30, ge=0, le=100)
     stop_pct: float = Field(default=80, ge=0, le=100)
+    manual_charge_cutoff_pct: float = Field(default=95.0, gt=0, le=100)
     max_concurrent_charging: PositiveInt = 2
     temp_high_c: float = 42
     temp_recover_c: float = 36
@@ -92,13 +95,7 @@ class ApiConfig(Contract):
     port: int = Field(default=8790, ge=1, le=65535)
 
 
-class EcosystemConfig(Contract):
-    eval_url: str = Field(default="http://127.0.0.1:8780", pattern=r"^https?://[^/\s]+")
-    arena_url: str = Field(default="http://127.0.0.1:8791", pattern=r"^https?://[^/\s]+")
-
-
 class WeaverConfig(Contract):
-    ecosystem: EcosystemConfig = Field(default_factory=EcosystemConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     power_thermal: PowerConfig = Field(default_factory=PowerConfig)
     circuit_breaker: BreakerConfig = Field(default_factory=BreakerConfig)
@@ -182,11 +179,23 @@ def resolve_weaver_config_path(config: Path | None = None, preset: str | None = 
     raise FileNotFoundError(relative)
 
 
-def load_config(config: Path | None = None, preset: str | None = None) -> WeaverConfig:
+def load_config(
+    config: Path | None = None, preset: str | None = None, *, autostart: bool | None = None
+) -> WeaverConfig:
     path = resolve_weaver_config_path(config, preset)
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("配置文件需要键值映射")
+    if autostart is None and "WEAVER_AUTOSTART" in os.environ:
+        value = os.environ["WEAVER_AUTOSTART"].strip().lower()
+        if value not in {"1", "true", "0", "false"}:
+            raise ValueError("WEAVER_AUTOSTART 仅支持 1、true、0 或 false")
+        autostart = value in {"1", "true"}
+    if autostart is not None:
+        scheduler = data.setdefault("scheduler", {})
+        if not isinstance(scheduler, dict):
+            raise ValueError("scheduler 需要键值映射")
+        scheduler["autostart"] = autostart
     if port := os.getenv("WEAVER_API_PORT"):
         data.setdefault("api", {})["port"] = port
     if url := os.getenv("LOOM_GATEWAY_URL"):

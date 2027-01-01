@@ -6,13 +6,12 @@ import aiosqlite
 
 from ..clients.camera import now_ms
 from ..macros.models import MacroRun
-from ..models import SlotSnapshot
+from ..models import PowerControlMode, SlotSnapshot
 from . import timeline
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
-CREATE TABLE IF NOT EXISTS handoff(rack TEXT PRIMARY KEY, owner TEXT);
 CREATE TABLE IF NOT EXISTS macro_runs(
  run_id TEXT PRIMARY KEY, rack_id TEXT, slot_id TEXT, status TEXT, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS macro_queue ON macro_runs(rack_id,status);
@@ -27,7 +26,8 @@ CREATE TRIGGER IF NOT EXISTS macro_materialize AFTER INSERT ON macro_runs BEGIN
  INSERT OR IGNORE INTO hitl_decisions SELECT new.run_id,key,value FROM json_each(new.data,'$.decisions');
 END;
 CREATE TABLE IF NOT EXISTS slots(
- rack TEXT, slot TEXT, data TEXT NOT NULL, PRIMARY KEY(rack,slot));
+ rack TEXT, slot TEXT, data TEXT NOT NULL,
+ power_mode TEXT NOT NULL DEFAULT 'auto', PRIMARY KEY(rack,slot));
 CREATE TABLE IF NOT EXISTS racks(
  rack TEXT PRIMARY KEY, paused INTEGER, breaker TEXT);
 CREATE TABLE IF NOT EXISTS events(
@@ -57,6 +57,14 @@ class StateStore:
         db.row_factory = aiosqlite.Row
         try:
             await db.executescript(SCHEMA)
+            cols = {row[1] for row in await db.execute_fetchall("PRAGMA table_info(slots)")}
+            if "power_mode" not in cols:
+                await db.execute(
+                    "ALTER TABLE slots ADD COLUMN power_mode TEXT NOT NULL DEFAULT 'auto'"
+                )
+                await db.execute(
+                    "UPDATE slots SET power_mode = COALESCE(json_extract(data, '$.power_mode'), 'auto')"
+                )
         except BaseException:
             await db.close()
             raise
@@ -74,15 +82,6 @@ class StateStore:
             return bool(await self.db.execute_fetchall("SELECT 1"))
         except (ValueError, aiosqlite.Error):
             return False
-
-    async def handoff(self, rack: str) -> str | None:
-        rows = await self._conn().execute_fetchall(
-            "SELECT owner FROM handoff WHERE rack=?", (rack,)
-        )
-        return next((r[0] for r in rows), None)
-
-    async def set_handoff(self, rack: str, owner: str | None) -> None:
-        await self._conn().execute("INSERT OR REPLACE INTO handoff VALUES(?,?)", (rack, owner))
 
     async def timeline(self, rack: str, slot: str, limit: int) -> list[dict[str, Any]]:
         return await timeline.timeline(self._conn(), rack, slot, limit)
@@ -113,14 +112,44 @@ class StateStore:
 
     async def save_slot(self, rack: str, s: SlotSnapshot) -> None:
         await self._conn().execute(
-            "INSERT OR REPLACE INTO slots VALUES(?,?,?)", (rack, s.slot_id, s.model_dump_json())
+            "INSERT OR REPLACE INTO slots(rack,slot,data,power_mode) VALUES(?,?,?,?)",
+            (rack, s.slot_id, s.model_dump_json(), s.power_mode.value),
+        )
+
+    async def save_slots(self, rack: str, slots: list[SlotSnapshot]) -> None:
+        await self._conn().execute(
+            """INSERT OR REPLACE INTO slots(rack,slot,data,power_mode)
+            SELECT ?,json_extract(value,'$.slot_id'),value,
+            COALESCE(json_extract(value,'$.power_mode'),'auto') FROM json_each(?)""",
+            (rack, json.dumps([s.model_dump() for s in slots], allow_nan=False)),
+        )
+
+    async def record_artifacts(self, rack: str, slot: str, trace: str, lines: list[str]) -> None:
+        # 同一次取景的快照和验收记录一起可见，避免查询到只有前图的半条分镜。
+        await self._conn().execute(
+            """INSERT INTO events(ts_ms,rack_id,slot_id,trace_id,event,payload)
+            SELECT json_extract(value,'$.ts_ms'),?,?,?,json_extract(value,'$.event'),
+                   json_remove(value,'$.event','$.trace_id','$.ts_ms')
+            FROM json_each(?) ORDER BY key""",
+            (rack, slot, trace, "[" + ",".join(lines) + "]"),
         )
 
     async def slots(self, rack: str) -> dict[str, SlotSnapshot]:
         rows = await self._conn().execute_fetchall(
-            "SELECT slot,data FROM slots WHERE rack=?", (rack,)
+            "SELECT slot,data,power_mode FROM slots WHERE rack=?", (rack,)
         )
-        return {r[0]: SlotSnapshot.model_validate_json(r[1]) for r in rows}
+        result: dict[str, SlotSnapshot] = {}
+        for slot_key, raw, col_mode in rows:
+            payload = json.loads(raw)
+            mode_val = payload.get("power_mode")
+            if mode_val is None:
+                mode_val = col_mode or PowerControlMode.AUTO.value
+            try:
+                payload["power_mode"] = PowerControlMode(mode_val).value
+            except ValueError:
+                payload["power_mode"] = PowerControlMode.AUTO.value
+            result[slot_key] = SlotSnapshot.model_validate(payload)
+        return result
 
     async def save_rack(self, rack: str, paused: bool, breaker: str) -> None:
         await self._conn().execute(
@@ -175,7 +204,12 @@ class StateStore:
 
     async def latest_overlay(self, slot: str, *, rack: str | None = None) -> tuple[str, str] | None:
         rows = await self._conn().execute_fetchall(
-            """SELECT trace_id,payload FROM events WHERE slot_id=? AND event='snapshot' AND (? IS NULL OR rack_id=?) ORDER BY id DESC LIMIT 1""",
+            """SELECT trace_id,payload FROM events
+            WHERE slot_id=? AND event='snapshot' AND (? IS NULL OR rack_id=?)
+            AND COALESCE(json_extract(payload,'$.stage'),'overlay')
+                IN ('overlay','preview','before','observe')
+            AND json_extract(payload,'$.file') NOT LIKE '%-verification.png'
+            ORDER BY id DESC LIMIT 1""",
             (slot, rack, rack),
         )
         row = next(iter(rows), None)

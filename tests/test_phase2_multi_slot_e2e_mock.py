@@ -87,6 +87,9 @@ class Matrix(Rack):
             return ok(slots=[s.model_dump() for s in self.matrix.values()])
         if path == "power":
             return ok(slots=self.power)
+        if path == "estop":
+            self.alarmed = True
+            return ok(state="alarm", z_is_down=False, last_alarm=(await req.json())["reason"])
         if path == "reset":
             self.resets += 1
             assert await req.json() == {"home": False}
@@ -214,6 +217,7 @@ async def serve(cfg):
 @pytest.mark.parametrize("alarmed", [False, True])
 async def test_cold_start_with_open_breaker(matrix, saved, alarmed):
     cfg = matrix.cfg
+    cfg.scheduler.autostart = True
     store = StateStore(cfg.storage.path)
     await store.open()
     try:
@@ -249,6 +253,7 @@ async def test_cold_start_with_open_breaker(matrix, saved, alarmed):
 
 
 async def test_matrix(matrix):
+    matrix.cfg.scheduler.autostart = True
     async with serve(matrix.cfg) as (rt, api):
         await exercise(matrix, rt, api)
 

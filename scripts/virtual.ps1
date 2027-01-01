@@ -79,7 +79,7 @@ try {
         & $python scripts/acceptance_phase2.py prepare $log.FullName
         if ($LASTEXITCODE -ne 0) {throw "Matrix setup failed. Check $log"}
         $weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
-        $null=Start-LoomService $weaver "serve --config `"$log/matrix.yaml`" --db `"$log/weaver.db`"" "weaver" $root
+        $null=Start-LoomService $weaver "serve --autostart --config `"$log/matrix.yaml`" --db `"$log/weaver.db`"" "weaver" $root
         & $python scripts/acceptance_phase2.py verify $log.FullName
     } elseif ($Scenario -eq "brain") {
         & $python scripts/brain_cases.py $log.FullName $Case

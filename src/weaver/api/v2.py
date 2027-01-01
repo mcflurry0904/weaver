@@ -6,12 +6,14 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field, StrictBool
 
+from ..clients.camera import now_ms
 from ..macros.engine import Conflict
 from ..macros.models import MacroGoal, MacroRun
-from ..macros.skills import registry
-from ..models import Contract, ExecutionMode, SlotSnapshot, TargetKind
+from ..models import Contract, ControlMode, ExecutionMode, SlotSnapshot, TargetKind
 from ..ops.emergency_purge import EmergencyPurgeHook, UnarmedPurgeHook
 from ..runtime.orchestrator import MultiSlotOrchestrator
+from .cloths import cloth_routes
+from .sentry import sentry_routes
 
 
 class Issue(MacroGoal):
@@ -23,12 +25,14 @@ class Profile(Contract):
     cartridge_id: str | None = Field(None, pattern=r"^[\w-]{1,48}$")
     target_kind: TargetKind | None = None
     default_execution_mode: ExecutionMode | None = None
+    control_mode: ControlMode | None = None
 
 
 class Parse(Contract):
     text: str = Field(min_length=1, max_length=640)
     target_kind: TargetKind | None = None
     cartridge_id: str | None = None
+    provider_id: str | None = None
 
 
 class Mode(Contract):
@@ -43,17 +47,14 @@ class Order(Contract):
     run_ids: list[str]
 
 
-class Handoff(Contract):
-    enabled: StrictBool
-    owner: Literal["loom-eval", "loom-arena"] = "loom-eval"
-
-
 class Stop(Contract):
     confirmed: StrictBool
     reason: str = Field(min_length=1, max_length=256, pattern=r"\S")
 
 
 def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
+    cloth_routes(app, rt)
+    sentry_routes(app, rt)
     root = "/api/v1/racks/{rack_id}"
     single = root + "/slots/{slot_id}"
     macros = "/api/v1/macros"
@@ -64,8 +65,8 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             raise HTTPException(404, "未知机柜或机位")
 
     def writable() -> None:
-        if rt.owner or rt.arb.frozen or rt.gw.stopped.is_set():
-            raise HTTPException(409, "机柜已冻结或正在评测让路")
+        if rt.arb.frozen or rt.gw.stopped.is_set():
+            raise HTTPException(409, "机柜已冻结")
 
     @app.exception_handler(Conflict)
     async def conflict(request: Any, exc: Conflict) -> JSONResponse:
@@ -82,18 +83,18 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
 
     @app.get(macros + "/catalog")
     async def catalog(
-        target_kind: TargetKind | None = None, cartridge_id: str | None = None
+        target_kind: TargetKind | None = None,
+        cartridge_id: str | None = None,
+        provider_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        return [
-            s.template() for s in registry.skills.values() if s.matches(target_kind, cartridge_id)
-        ]
+        return rt.macros.catalog(target_kind, cartridge_id, provider_id)
 
     @app.post(macros + "/parse")
     async def parse(body: Parse) -> MacroGoal:
         try:
-            goal = await rt.macros.parser.parse(body.text)
-            registry.validate(goal, body.target_kind, body.cartridge_id)
-            return goal
+            return await rt.macros.parse(
+                body.text, body.target_kind, body.cartridge_id, body.provider_id
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -109,17 +110,19 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
         s = rt.slots[slot_id].data
         if (
             not rt.ready
+            or slot_id in rt.switching
             or s.paused
             or s.hot
             or (s.faulted or s.drift)
             and body.skill != "recalibrate_slot"
         ):
-            raise HTTPException(409, "机柜或机位暂停")
+            raise HTTPException(409, "机柜或机位暂停，或正在切换载体")
         try:
             run = await rt.macros.enqueue(
                 s, MacroGoal(skill=body.skill, params=body.params), body.execution_mode
             )
             rt.arb.changed.set()
+            rt.broadcast()
             return run
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -151,7 +154,7 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
         body: ReviewRequest | None = None,
     ) -> MacroRun:
         writable()
-        if decision == "approve":
+        if decision in ("approve", "replan"):
             target = rt.macros.get(run_id).slot_id
             if (
                 not rt.ready
@@ -162,6 +165,7 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
                 raise HTTPException(409, "调度暂停")
         result = await rt.macros.decide(run_id, decision, body.trace_id if body else None)
         rt.arb.changed.set()
+        rt.broadcast()
         return result
 
     @app.patch(single + "/profile")
@@ -170,26 +174,49 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
         writable()
         s = rt.slots[slot_id].data
         updates = body.model_dump(exclude_none=True)
+        if slot_id in rt.switching:
+            raise HTTPException(409, "正在切换载体")
         if {"target_kind", "cartridge_id"} & updates.keys():
-            if slot_id in rt.macros.reserved() or (rt.current and rt.current.slot_id == slot_id):
-                raise HTTPException(409, "请先等待当前动作完成并清空该机位的宏")
-            if body.target_kind and body.target_kind != s.target_kind and not body.cartridge_id:
-                updates["cartridge_id"] = {
-                    "web_mock": "target_grid",
-                    "magic_cloth": "qq",
-                    "real_app": "custom",
-                }[body.target_kind]
+            if rt.busy(slot_id):
+                raise HTTPException(409, "请等待动作与宏结束")
+            if s.target_kind == "magic_cloth" or body.target_kind == "magic_cloth":
+                raise HTTPException(422, "请通过挂载或卸载接口切换魔法布")
+            kind = body.target_kind or s.target_kind
+            if kind != s.target_kind and not body.cartridge_id:
+                updates["cartridge_id"] = (
+                    rt.cfg.scheduler.policies.get(slot_id, rt.cfg.policy)
+                    if kind == "web_mock"
+                    else "custom"
+                )
+            if kind == "web_mock" and updates.get("cartridge_id", s.cartridge_id) not in (
+                "target_grid",
+                "feed_scroll",
+            ):
+                raise HTTPException(422, "不支持此巡航策略")
+            if kind != "web_mock":
+                updates.setdefault("control_mode", "macro")
+        if (
+            updates.get("control_mode") == "patrol"
+            and updates.get("target_kind", s.target_kind) != "web_mock"
+        ):
+            raise HTTPException(422, "仅 web_mock 支持背景巡航")
         for key, value in updates.items():
             setattr(s, key, value)
+        if not s.patrol_enabled and slot_id not in rt.macros.reserved():
+            rt.slots[slot_id].active = False
+            rt.slots[slot_id].refresh(now_ms())
+        if body.default_execution_mode:
+            runs = [r for r in rt.macros.queue.values() if r.slot_id == slot_id]
+            for run in runs:
+                run.execution_mode = body.default_execution_mode
+            if runs:
+                await rt.store.save_runs(runs)
+                for run in runs:
+                    rt.hub.emit("macro.updated", slot_id, run.summary())
+        rt.arb.changed.set()
         await rt.store.save_slot(rt.rack, s)
         rt.slot_event(slot_id)
         return s
-
-    @app.post(root + "/eval-handoff")
-    async def handoff(rack_id: str, body: Handoff) -> dict[str, Any]:
-        check(rack_id)
-        await rt.handoff(body.owner if body.enabled else None)
-        return rt.status()
 
     @app.post(root + "/estop")
     async def stop(rack_id: str, body: Stop) -> dict[str, Any]:
@@ -238,18 +265,3 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
     ) -> list[dict[str, Any]]:
         check(rack_id)
         return await rt.store.swimlane(rack_id, seconds)
-
-    @app.get("/api/v1/ecosystem/status")
-    async def ecosystem() -> dict[str, Any]:
-        async def probe(url: str) -> dict[str, Any]:
-            try:
-                async with asyncio.timeout(0.6):
-                    result = await rt.http.get(url, timeout=0.5)
-                    online = result.status_code < 500
-            except (TimeoutError, httpx.HTTPError):
-                online = False
-            return dict(url=url, online=online)
-
-        cfg = rt.cfg.ecosystem
-        evaluation, arena = await asyncio.gather(probe(cfg.eval_url), probe(cfg.arena_url))
-        return dict(eval=evaluation, arena=arena)

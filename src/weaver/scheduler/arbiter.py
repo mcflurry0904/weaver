@@ -25,12 +25,21 @@ def trace_id() -> str:
 class Work:
     slot_id: str
     priority: Priority = Priority.NORMAL
-    kind: Literal["run_once", "recalibrate", "recover", "reset"] = "run_once"
+    kind: Literal["run_once", "recalibrate", "recover", "reset", "sweep"] = "run_once"
     policy: Literal["target_grid", "feed_scroll"] | None = None
     source: str = "scheduler"
     trace: str = field(default_factory=trace_id)
     queued_at: float = field(default_factory=time.monotonic)
     run_id: str | None = None
+
+    @property
+    def automatic(self) -> bool:
+        # 哨兵主动发现的变化属于巡航，操作员点击的全景巡检是显式指令。
+        return self.run_id is None and self.source != "api" and self.kind != "sweep"
+
+
+class WorkWithdrawn(Exception):
+    """等待原子窗口期间，排队的巡航已撤销。"""
 
 
 class _RackGate:
@@ -86,19 +95,32 @@ class RackArbiter:
         if self._gate is not None:
             self._gate.changed.set()
 
+    def discard_automatic(self) -> None:
+        self.queue = [item for item in self.queue if not item[2].automatic]
+        heapq.heapify(self.queue)
+        self.changed.set()
+        if self._gate is not None:
+            self._gate.changed.set()
+
     @property
     def ready(self) -> bool:
         return bool(self.queue) and (not self.frozen or self.queue[0][0] == Priority.CRITICAL)
 
     @asynccontextmanager
-    async def window(self) -> AsyncIterator[Work]:
+    async def window(self, *, expected: Work | None = None) -> AsyncIterator[Work]:
         gate = self.gate
         ticket = next(gate.sequence)
         gate.waiters[ticket] = self
         try:
             while True:
+                if expected is not None and (not self.queue or self.queue[0][2] != expected):
+                    raise WorkWithdrawn
                 if gate.first(ticket):
                     async with self.lock:
+                        if expected is not None and (
+                            not self.queue or self.queue[0][2] != expected
+                        ):
+                            raise WorkWithdrawn
                         if gate.first(ticket):
                             del gate.waiters[ticket]
                             yield heapq.heappop(self.queue)[2]

@@ -9,177 +9,494 @@ import {
   Modal,
   Select,
   Switch,
-  Tabs,
+  Segmented,
   Tag,
   Alert,
+  Empty,
 } from "antd";
 import {
   SendOutlined,
-  CodeOutlined,
   ArrowRightOutlined,
   ToolOutlined,
-  ReadOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
+  AppstoreAddOutlined,
+  CheckCircleFilled,
+  CodeOutlined,
+  SwapOutlined,
+  RobotOutlined,
+  RightOutlined,
+  DownOutlined,
+  PlayCircleOutlined,
+  BlockOutlined,
+  EditOutlined,
+  AimOutlined,
 } from "@ant-design/icons";
 import { request, useCommand } from "./services/sse";
 import {
   cartridge,
   kind,
+  label,
   modes,
-  type Mode,
-  type Frame,
+  type Schema,
   type Slot,
   type Goal,
   type Template,
+  type Cloth,
+  type Run,
 } from "./services/types";
 
 type Props = {
   s: Slot;
-  mode: Mode;
   path: string;
   disabled: boolean;
   ready: boolean;
-  frames: Frame[];
+  autoCruise: boolean;
   busy: boolean;
-  owner?: string;
+  run?: Run;
+  cloths: Cloth[];
+  failed: boolean;
 };
-function Launch({ s, path, disabled, ready, mode, busy }: Props) {
+
+const captions: Record<string, string> = {
+  count: "执行次数",
+  rounds: "轮数",
+  target: "目标",
+  text: "内容",
+  strokes: "笔画数",
+};
+function Parameters({ schema }: { schema: Schema }) {
+  return (
+    <>
+      {Object.entries(schema.properties ?? {}).map(([key, field]) => {
+        const title = field.title || captions[key] || key;
+        const required = schema.required?.includes(key);
+        return (
+          <Form.Item
+            key={key}
+            name={key}
+            label={title}
+            initialValue={
+              field.default ??
+              (required && field.type === "boolean" ? false : undefined)
+            }
+            valuePropName={field.type === "boolean" ? "checked" : "value"}
+            rules={[{ required, message: "请填写" + title }]}
+          >
+            {field.enum ? (
+              <Select
+                aria-label={key}
+                virtual={field.enum.length > 32}
+                placeholder={required ? "请选择" : "可选"}
+                allowClear={!required}
+                options={field.enum.map((v) => ({ value: v, label: v }))}
+              />
+            ) : field.type === "integer" || field.type === "number" ? (
+              <InputNumber
+                aria-label={key}
+                min={field.minimum}
+                max={field.maximum}
+                precision={field.type === "integer" ? 0 : undefined}
+                style={{ width: "100%" }}
+              />
+            ) : field.type === "boolean" ? (
+              <Switch aria-label={key} />
+            ) : (
+              <Input aria-label={key} maxLength={field.maxLength} />
+            )}
+          </Form.Item>
+        );
+      })}
+    </>
+  );
+}
+
+const clothKey = (c: Cloth) => c.provider_id + "/" + c.cloth_id;
+function Mount({
+  s,
+  cloths,
+  path,
+  busy,
+  disabled,
+  failed,
+  close,
+}: Props & { close: () => void }) {
+  const [selected, select] = useState("");
+  const [route, pick] = useState("");
+  const [posting, pending] = useState(false);
+  const [form] = Form.useForm();
+  const send = useCommand();
+  const cloth = selected
+    ? cloths.find((c) => clothKey(c) === selected)
+    : cloths[0];
+  const unlisted =
+    cloth?.slot_bindings.length && !cloth.slot_bindings.includes(s.slot_id);
+  const mount = async ({
+    seed,
+    ...params
+  }: {
+    seed: number;
+    [key: string]: number | string;
+  }) => {
+    if (!cloth || posting || busy || disabled) return;
+    pending(true);
+    const response = await send(
+      path + "/mount-cloth",
+      {
+        provider_id: cloth.provider_id,
+        cloth_id: cloth.cloth_id,
+        route: route || cloth.default_route,
+        seed,
+        params,
+      },
+      "POST",
+      "已挂载 " + cloth.label,
+    );
+    pending(false);
+    if (response) close();
+  };
+  return (
+    <Modal
+      title={"挂载魔法布　/　" + label(s)}
+      open
+      centered
+      width={732}
+      okText="确认挂载"
+      cancelText="取消"
+      confirmLoading={posting}
+      onCancel={close}
+      onOk={() => form.submit()}
+      okButtonProps={{ disabled: disabled || busy || !cloth }}
+      closable={!posting}
+      maskClosable={!posting}
+      keyboard={!posting}
+      cancelButtonProps={{ disabled: posting }}
+    >
+      {cloths.length ? (
+        <div className="mountBody">
+          <div className="clothList">
+            <strong>可用布匹 · {cloths.length}</strong>
+            {cloths.map((c) => (
+              <button
+                key={clothKey(c)}
+                data-testid={"cloth-" + c.cloth_id}
+                type="button"
+                aria-pressed={c === cloth}
+                disabled={posting}
+                onClick={() => {
+                  select(clothKey(c));
+                  pick("");
+                }}
+              >
+                <span className="row">
+                  <b>{c.label}</b>
+                  <span className="grow" />
+                  {c === cloth && <CheckCircleFilled />}
+                </span>
+                <small>
+                  {c.provider_name} · {c.cloth_id}
+                </small>
+                {c.internal && <small>内部模板</small>}
+              </button>
+            ))}
+          </div>
+          {cloth ? (
+            <Form
+              key={clothKey(cloth)}
+              form={form}
+              layout="vertical"
+              requiredMark={false}
+              preserve={false}
+              disabled={posting}
+              onFinish={mount}
+            >
+              <strong>{cloth.label}</strong>
+              <p className="hint">{cloth.description || cloth.provider_id}</p>
+              {!!unlisted && (
+                <Alert
+                  type="warning"
+                  message="此服务未列出当前机位，是否可挂载以服务回执为准"
+                />
+              )}
+              <b>入口路由</b>
+              <div className="routes">
+                {cloth.routes.map((r) => (
+                  <button
+                    type="button"
+                    disabled={posting}
+                    key={r}
+                    onClick={() => pick(r)}
+                    aria-pressed={r === (route || cloth.default_route)}
+                    data-testid={"route-" + r}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <div className="mountFields">
+                <Form.Item
+                  label="种子 seed"
+                  name="seed"
+                  initialValue={42}
+                  rules={[{ required: true, message: "请填写种子" }]}
+                >
+                  <InputNumber precision={0} style={{ width: "100%" }} />
+                </Form.Item>
+                <Parameters schema={cloth.params_schema} />
+              </div>
+              <b>支持的指令</b>
+              <div className="skillList">
+                {cloth.skills.length ? (
+                  cloth.skills.map((t) => <Tag key={t.skill}>{t.label}</Tag>)
+                ) : (
+                  <small>暂未上报技能</small>
+                )}
+              </div>
+              {busy && (
+                <Alert type="warning" message="请等待当前动作与宏结束" />
+              )}
+            </Form>
+          ) : (
+            <Empty description="服务已离线，请重新选择" />
+          )}
+        </div>
+      ) : (
+        <Empty
+          description={
+            failed
+              ? "服务目录暂不可用，正在重试"
+              : "暂无在线布匹，启动 magic-cloth 服务即可接入"
+          }
+        />
+      )}
+    </Modal>
+  );
+}
+
+function Carrier(props: Props) {
+  const { s, cloths, path, disabled, busy } = props;
+  const [open, toggle] = useState(false);
+  const [posting, pending] = useState(false);
+  const mounted = s.target_kind === "magic_cloth";
+  const current = cloths.find(
+    (c) =>
+      c.provider_id === s.cloth_provider_id && c.cloth_id === s.cartridge_id,
+  );
+  const send = useCommand();
+  const { message } = App.useApp();
+  const unmount = async () => {
+    pending(true);
+    const result = await send<Slot>(path + "/mount-cloth", {}, "DELETE");
+    if (result?.paused)
+      message.warning("已恢复默认档案，机位已暂停，请核对设备画面再恢复");
+    else if (result) message.success("已恢复默认档案");
+    pending(false);
+  };
+  return (
+    <section className="carrier">
+      <div className="row sectionTitle">
+        <BlockOutlined />
+        <strong>当前运行载体</strong>
+        <span className="grow" />
+        <Tag color={mounted ? "cyan" : "blue"} bordered={false}>
+          {kind(s)}
+        </Tag>
+      </div>
+      <div className="cartridge">
+        <div className="row">
+          <i className={"dot " + (mounted && !current ? "neutral" : "ok")} />
+          <b>{current?.label || cartridge(s)}</b>
+          <span className="grow" />
+          <small>{s.cartridge_id}</small>
+        </div>
+        {mounted && (
+          <small>
+            {current?.provider_name || s.cloth_provider_id + " · 离线"}
+            <br />
+            路由 {s.cloth_route}　seed {s.cloth_seed}
+            {Object.entries(s.cloth_params).map(([key, value]) => (
+              <span key={key}>
+                {" · "}
+                {key} {value}
+              </span>
+            ))}
+          </small>
+        )}
+      </div>
+      <div className="row">
+        <Button
+          block
+          icon={mounted ? <SwapOutlined /> : <AppstoreAddOutlined />}
+          data-testid="mount-cloth"
+          disabled={disabled || posting}
+          onClick={() => toggle(true)}
+        >
+          {mounted ? "切换魔法布" : "挂载魔法布"}
+        </Button>
+        {mounted && (
+          <Button
+            data-testid="unmount-cloth"
+            type="text"
+            disabled={disabled || busy}
+            loading={posting}
+            onClick={unmount}
+          >
+            卸载恢复默认
+          </Button>
+        )}
+      </div>
+      {open && <Mount {...props} close={() => toggle(false)} />}
+    </section>
+  );
+}
+
+function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [skill, select] = useState("");
   const [text, write] = useState("");
   const [goal, preview] = useState<Goal>();
   const [posting, pending] = useState(false);
+  const [saving, setSaving] = useState(false);
   const send = useCommand();
   const { message } = App.useApp();
-  const profile = { target_kind: s.target_kind, cartridge_id: s.cartridge_id };
+  const profile = {
+    target_kind: s.target_kind,
+    cartridge_id: s.cartridge_id,
+    ...(s.cloth_provider_id ? { provider_id: s.cloth_provider_id } : {}),
+  };
+  const query = new URLSearchParams(profile).toString();
   useEffect(() => {
     let active = true;
-    request<Template[]>("/macros/catalog?" + new URLSearchParams(profile))
+    request<Template[]>("/macros/catalog?" + query)
       .then((list) => {
-        if (active) {
-          setTemplates(list);
-          select(list[0]?.skill || "");
-        }
+        if (active) setTemplates(list);
       })
-      .catch(() => message.error("模板加载失败"));
+      .catch(() => {
+        if (active) {
+          setTemplates([]);
+          message.error("技能加载失败");
+        }
+      });
     return () => {
       active = false;
     };
-  }, [s.target_kind, s.cartridge_id]);
-  const template = templates.find((t) => t.skill === skill);
-  const blocked = disabled || !ready || s.hot || s.paused;
+  }, [query, cloths, message]);
+  const blocked = disabled || !ready || s.hot || s.paused || saving;
+  const change = async (fields: Partial<Slot>) => {
+    setSaving(true);
+    await send(path + "/profile", fields, "PATCH");
+    setSaving(false);
+  };
   const issue = async (g: Goal) => {
+    if (posting || blocked) return;
     pending(true);
-    const response = await send(
-      path + "/macros",
-      { ...g, execution_mode: mode },
-      "POST",
-      "宏已加入队列",
-    );
+    const response = await send(path + "/macros", g, "POST", "宏已加入队列");
     pending(false);
     if (response) preview(undefined);
   };
   const parse = async () =>
     preview(await send<Goal>("/macros/parse", { ...profile, text }));
   return (
-    <>
-      <div className="row">
-        <strong>宏模板</strong>
+    <section>
+      <div className="row sectionTitle">
+        <RobotOutlined />
+        <strong>给 Agent 下指令</strong>
         <span className="grow" />
-        <Tag color="blue" bordered={false}>
-          {kind(s)}
-        </Tag>
+        {s.target_kind === "web_mock" ? (
+          <Segmented<Slot["control_mode"]>
+            size="small"
+            disabled={disabled || saving}
+            value={s.control_mode}
+            onChange={(control_mode) => change({ control_mode })}
+            options={[
+              { value: "patrol", label: "允许巡航" },
+              { value: "macro", label: "宏接管" },
+            ]}
+          />
+        ) : (
+          <Tag bordered={false}>宏接管</Tag>
+        )}
       </div>
-      <p className="hint">
-        适配 {cartridge(s)} · {s.cartridge_id}
-      </p>
-      {s.target_kind === "magic_cloth" && (
-        <Alert type="info" message="模拟验收，不会实际发消息或点赞" />
-      )}
-      <Select
-        aria-label="宏模板"
-        value={skill || undefined}
-        placeholder="当前卡带暂无模板"
-        style={{ width: "100%" }}
-        options={templates.map((t) => ({ label: t.label, value: t.skill }))}
-        onChange={select}
+      <Segmented
+        block
+        value={run?.execution_mode || s.default_execution_mode}
+        disabled={disabled || saving}
+        options={modes}
+        onChange={(default_execution_mode) =>
+          change({ default_execution_mode })
+        }
       />
-      {template && (
-        <Form
-          key={skill}
-          layout="vertical"
-          className="params"
-          onFinish={(params) => issue({ skill, params })}
-          requiredMark={false}
-        >
-          {Object.entries(template.parameters.properties).map(
-            ([name, schema]) => (
-              <Form.Item
-                key={name}
-                label={schema.title}
-                name={name}
-                initialValue={schema.default}
-                valuePropName={schema.type === "boolean" ? "checked" : "value"}
-                rules={[
-                  {
-                    required:
-                      template.parameters.required?.includes(name) ||
-                      schema.type === "integer",
-                    message: "请填写" + schema.title,
-                  },
-                ]}
-              >
-                {schema.type === "integer" ? (
-                  <InputNumber
-                    min={schema.minimum}
-                    max={schema.maximum}
-                    precision={0}
-                    style={{ width: "100%" }}
-                  />
-                ) : schema.type === "boolean" ? (
-                  <Switch />
-                ) : (
-                  <Input maxLength={schema.maxLength} />
-                )}
-              </Form.Item>
-            ),
-          )}
-          <div className="row helper">
-            下发模式 <span className="grow" />
-            <b>{modes.find((m) => m.value === mode)?.label}</b>
-          </div>
-          <Button
-            size="large"
-            loading={posting}
-            htmlType="submit"
-            block
-            type="primary"
-            disabled={blocked}
-            icon={<SendOutlined />}
+      <small className="strategyNote">
+        {run?.status === "AWAITING_APPROVAL"
+          ? "当前步骤仍需放行，策略变更对后续步骤生效"
+          : s.control_mode === "macro"
+            ? "仅执行下发的指令与手控操作"
+            : autoCruise
+              ? "手动指令优先，完成后继续自动巡航"
+              : "自动巡航已关，可直接下达指令，完成后待命"}
+      </small>
+      <div className="commands">
+        {templates.map((t) => (
+          <div
+            className={"command" + (t.skill === skill ? " expanded" : "")}
+            key={t.skill}
           >
-            加入队列
-          </Button>
-        </Form>
-      )}
-      <div className="sectionRule" />
-      <div className="row">
+            <button
+              type="button"
+              data-testid={"skill-" + t.skill}
+              aria-expanded={skill === t.skill}
+              onClick={() => select(t.skill === skill ? "" : t.skill)}
+            >
+              {t.skill === "recalibrate_slot" ? (
+                <AimOutlined />
+              ) : (
+                <PlayCircleOutlined />
+              )}
+              <b>{t.label}</b>
+              <span className="grow" />
+              {t.unavailable_reason && <small>未装配</small>}
+              {skill === t.skill ? <DownOutlined /> : <RightOutlined />}
+            </button>
+            {skill === t.skill &&
+              (t.unavailable_reason ? (
+                <p className="hint">{t.unavailable_reason}</p>
+              ) : (
+                <Form
+                  layout="vertical"
+                  requiredMark={false}
+                  className="params"
+                  onFinish={(params) => issue({ skill: t.skill, params })}
+                >
+                  <Parameters schema={t.parameters} />
+                  <Button
+                    type="primary"
+                    loading={posting}
+                    htmlType="submit"
+                    block
+                    disabled={blocked}
+                    icon={<SendOutlined />}
+                  >
+                    加入队列
+                  </Button>
+                </Form>
+              ))}
+          </div>
+        ))}
+        {!templates.length && <small>当前载体暂无可用指令</small>}
+      </div>
+      <div className="row natural">
         <CodeOutlined className="blue" />
         <strong>自然语言指令</strong>
       </div>
-      <p className="hint">先预览目标与参数，确认后下发</p>
       <Input.TextArea
         value={text}
         onChange={(e) => write(e.target.value)}
-        rows={3}
+        rows={2}
         maxLength={640}
         placeholder={
-          "例如，" +
-          (s.target_kind === "magic_cloth"
-            ? "对A打字发送-你好呀"
+          s.target_kind !== "web_mock"
+            ? "描述要执行的操作，先预览再下发"
             : s.cartridge_id === "target_grid"
-              ? "连击 3 次靶心"
-              : "浏览 3 屏并互动")
+              ? "例如，连击 3 次靶心"
+              : "例如，浏览 3 屏并互动"
         }
       />
       <Button
@@ -204,172 +521,87 @@ function Launch({ s, path, disabled, ready, mode, busy }: Props) {
         {s.slot_id} / {templates.find((t) => t.skill === goal?.skill)?.label}
         <pre>{JSON.stringify(goal, null, 2)}</pre>
       </Modal>
-      <div className="sectionRule" />
-      <Collapse
-        size="small"
-        ghost
-        items={[
-          {
-            key: "debug",
-            label: (
-              <span>
-                <ToolOutlined /> 底层手控调试
-              </span>
-            ),
-            children: (
-              <>
-                <p className="hint">手控直接执行，请先核对机位与画面。</p>
-                <div className="debug">
-                  {["target_grid", "feed_scroll", "recalibrate"].map((p, i) => (
-                    <Button
-                      key={p}
-                      size="small"
-                      disabled={blocked || busy}
-                      onClick={() =>
-                        send(
-                          path + "/tasks",
-                          i === 2 ? { kind: p } : { policy: p },
-                          "POST",
-                          "已注入任务",
-                        )
-                      }
-                    >
-                      {["单点", "上滑", "纠偏"][i]}
-                    </Button>
-                  ))}
-                </div>
-              </>
-            ),
-          },
-        ]}
-      />
-    </>
+    </section>
   );
 }
-function Profile({ s, path, disabled, busy }: Props) {
+
+function Manual({ s, path, disabled, ready, busy }: Props) {
   const send = useCommand();
-  const [form] = Form.useForm();
-  const value = Form.useWatch("target_kind", form) || s.target_kind;
-  const cartridges: Record<string, string[]> = {
-    web_mock: ["target_grid", "feed_scroll"],
-    magic_cloth: ["qq", "keyboard_dojo"],
-    real_app: ["custom"],
-  };
+  const [name, write] = useState(s.display_label);
+  const blocked = disabled || !ready || busy || s.paused || s.hot;
   return (
-    <Form
-      form={form}
-      layout="vertical"
-      initialValues={s}
-      onFinish={(fields) =>
-        send(path + "/profile", fields, "PATCH", "机位档案已保存")
-      }
-    >
-      <Form.Item name="display_label" label="显示名称">
-        <Input maxLength={48} placeholder={s.slot_id} />
-      </Form.Item>
-      <Form.Item name="target_kind" label="业务档案">
-        <Select
-          disabled={busy}
-          options={Object.keys(cartridges).map((k) => ({
-            value: k,
-            label: k.replace("_cloth", "-cloth"),
-          }))}
-          onChange={(k) => form.setFieldValue("cartridge_id", cartridges[k][0])}
-        />
-      </Form.Item>
-      <Form.Item name="cartridge_id" label="卡带">
-        <Select
-          disabled={busy}
-          options={cartridges[value].map((k) => ({ value: k, label: k }))}
-        />
-      </Form.Item>
-      <Form.Item name="default_execution_mode" label="默认执行模式">
-        <Select options={modes} />
-      </Form.Item>
-      <Button
-        block
-        type="primary"
-        htmlType="submit"
-        disabled={disabled || busy}
-      >
-        保存档案
-      </Button>
-      <p className="hint">
-        {busy
-          ? "请等待当前动作及宏结束再更换档案。"
-          : "档案仅标记当前业务。切换前请核对实际页面。"}
-      </p>
-    </Form>
+    <Collapse
+      size="small"
+      ghost
+      items={[
+        {
+          key: "tools",
+          label: (
+            <span>
+              <ToolOutlined /> 底层手控与机位设置
+            </span>
+          ),
+          children: (
+            <>
+              <p className="hint">手控直接执行，请先核对机位与画面。</p>
+              <div className="debug">
+                {["target_grid", "feed_scroll", "recalibrate"].map((p, i) => (
+                  <Button
+                    key={p}
+                    size="small"
+                    disabled={blocked || (i !== 2 && (s.faulted || s.drift))}
+                    onClick={() =>
+                      send(
+                        path + "/tasks",
+                        i === 2 ? { kind: p } : { policy: p },
+                        "POST",
+                        "手控任务已加入队列",
+                      )
+                    }
+                  >
+                    {["单点", "上滑", "视觉重标定"][i]}
+                  </Button>
+                ))}
+              </div>
+              <div className="row rename">
+                <Input
+                  aria-label="机位名称"
+                  value={name}
+                  onChange={(e) => write(e.target.value)}
+                  maxLength={48}
+                  placeholder={s.slot_id}
+                />
+                <Button
+                  icon={<EditOutlined />}
+                  disabled={disabled || name === s.display_label}
+                  onClick={() =>
+                    send(
+                      path + "/profile",
+                      { display_label: name.trim() },
+                      "PATCH",
+                      "已更新机位名称",
+                    )
+                  }
+                >
+                  重命名机位
+                </Button>
+              </div>
+            </>
+          ),
+        },
+      ]}
+    />
   );
 }
-function Quality({ s, frames, owner, path, ready, disabled, busy }: Props) {
-  const check = frames.find((f) => f.verification);
-  const survey = frames.find((f) => f.survey)?.survey;
-  const send = useCommand();
-  return (
-    <div className="quality">
-      <strong>Eval 与标定</strong>
-      <p>{owner ? "让路中 · " + owner : "Weaver 管理机位"}</p>
-      <dl>
-        <dt>最近视觉验收</dt>
-        <dd>{check?.verification?.signal || "暂无"}</dd>
-        <dt>中心偏移</dt>
-        <dd>{survey?.delta_mm?.toFixed(2) ?? "—"} mm</dd>
-        <dt>角度偏差</dt>
-        <dd>{survey?.yaw_deg?.toFixed(2) ?? "—"}°</dd>
-        <dt>纠偏失败</dt>
-        <dd>{s.calibration_failures}</dd>
-        <dt>当前漂移</dt>
-        <dd>{s.drift ? "是" : "否"}</dd>
-      </dl>
-      <Button
-        block
-        disabled={!ready || disabled || busy || s.target_kind !== "web_mock"}
-        onClick={() =>
-          send(
-            path + "/macros",
-            { skill: "recalibrate_slot", execution_mode: "step_by_step" },
-            "POST",
-            "已申请标定",
-          )
-        }
-      >
-        发起视觉重标定
-      </Button>
-    </div>
-  );
-}
+
 export function Tools(props: Props) {
-  const [fold, collapse] = useState(false);
   return (
-    <aside className={"tools " + (fold ? "fold" : "")}>
-      <Button
-        aria-label={fold ? "展开工具栏" : "折叠工具栏"}
-        type="text"
-        className="toggle"
-        icon={fold ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-        onClick={() => collapse(!fold)}
-      />
-      {fold ? (
-        <ReadOutlined />
-      ) : (
-        <Tabs
-          tabBarGutter={22}
-          items={[
-            {
-              key: "launch",
-              label: "宏指令",
-              children: <Launch key={props.s.cartridge_id} {...props} />,
-            },
-            {
-              key: "profile",
-              label: "机位档案",
-              children: <Profile {...props} />,
-            },
-            { key: "eval", label: "质检", children: <Quality {...props} /> },
-          ]}
-        />
-      )}
+    <aside className="tools">
+      <Carrier {...props} />
+      <div className="sectionRule" />
+      <Launch {...props} />
+      <div className="sectionRule" />
+      <Manual {...props} />
     </aside>
   );
 }

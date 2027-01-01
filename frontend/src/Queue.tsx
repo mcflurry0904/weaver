@@ -31,7 +31,7 @@ export function Queue({ state, root, slot, focus, disabled }: Props) {
   const manual = queue.filter(explicit);
   const waiting = manual.filter(pending).length;
   const visible = queue.filter(
-    (m) => scope === "全机柜队列" || m.slot_id === slot,
+    (m) => !slot || scope === "全机柜队列" || m.slot_id === slot,
   );
   const move = (index: number, d: number) => {
     const ids = manual.map((m) => m.run_id);
@@ -55,8 +55,8 @@ export function Queue({ state, root, slot, focus, disabled }: Props) {
           </div>
           <Segmented
             block
-            options={["当前机位", "全机柜队列"]}
-            value={scope}
+            options={slot ? ["当前机位", "全机柜队列"] : ["全机柜队列"]}
+            value={slot ? scope : "全机柜队列"}
             onChange={filter}
           />
           <div className="jobs">

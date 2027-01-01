@@ -8,12 +8,13 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import StrictBool
 
 from ..clients.camera import now_ms
 from ..config import WeaverConfig
-from ..models import Contract, SlotSnapshot
+from ..models import Contract, PowerControlMode, SlotSnapshot
 from ..ops.circuit_breaker import CircuitState
-from ..runtime.orchestrator import MultiSlotOrchestrator
+from ..runtime.orchestrator import MultiSlotOrchestrator, PowerControlError
 from ..scheduler.arbiter import Priority, Work, trace_id
 from ..scheduler.fsm import SlotStateMachine
 from .v2 import routes
@@ -26,6 +27,14 @@ class TaskRequest(Contract):
 
 class Release(Contract):
     reset: bool = False
+
+
+class Cruise(Contract):
+    enabled: StrictBool
+
+
+class PowerModeRequest(Contract):
+    mode: PowerControlMode
 
 
 def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = None) -> FastAPI:
@@ -98,6 +107,10 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             breaker="OPEN" if state == CircuitState.CIRCUIT_OPEN else state.value,
             database=db,
             connected=rt.connected,
+            auto_cruise_enabled=rt.auto_cruise_enabled,
+            standby=rt.standby,
+            paused=rt.breaker.paused,
+            ready=rt.ready,
             fatal=rt.fatal,
             version=version("weaver"),
         )
@@ -112,26 +125,33 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         return rt.status()
 
     @app.get(root + "/slots")
-    async def slots(rack_id: str) -> list[SlotSnapshot]:
+    async def slots(rack_id: str) -> list[dict[str, Any]]:
         rack(rack_id)
-        return [f.data for f in rt.slots.values()]
+        return [rt.slot_payload(k) for k in rt.slots]
 
     @app.get(single)
-    async def get_slot(rack_id: str, slot_id: str) -> SlotSnapshot:
-        return slot(rack_id, slot_id).data
+    async def get_slot(rack_id: str, slot_id: str) -> dict[str, Any]:
+        slot(rack_id, slot_id)
+        return rt.slot_payload(slot_id)
+
+    @app.patch(single + "/power")
+    async def set_power_mode(
+        rack_id: str, slot_id: str, body: PowerModeRequest
+    ) -> dict[str, Any]:
+        slot(rack_id, slot_id)
+        try:
+            return await rt.set_slot_power_mode(slot_id, body.mode)
+        except PowerControlError as exc:
+            raise HTTPException(exc.status_code, exc.detail) from exc
 
     @app.post(root + "/reset-breaker")
     async def release(rack_id: str, body: Release | None = None) -> dict[str, Any]:
         rack(rack_id)
-        if (
-            rt.owner
-            or rt.stopping
-            or not rt.connected
-            or rt.breaker.state != CircuitState.CIRCUIT_OPEN
-        ):
+        if rt.stopping or not rt.connected or rt.breaker.state != CircuitState.CIRCUIT_OPEN:
             raise HTTPException(409, "requires connected open circuit")
         if not await rt.breaker.recover(manual=True, reset=bool(body and body.reset)):
             raise HTTPException(409, "unsafe rack")
+        rt.telemetry.set()
         rt.broadcast()
         return rt.status()
 
@@ -139,7 +159,8 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     async def enqueue(rack_id: str, slot_id: str, body: TaskRequest) -> dict[str, str]:
         s = slot(rack_id, slot_id).data
         if (
-            slot_id in rt.macros.reserved()
+            slot_id in rt.switching
+            or slot_id in rt.macros.reserved()
             or s.paused
             or s.hot
             or ((s.drift or s.faulted) and body.kind != "recalibrate")
@@ -147,20 +168,49 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         ):
             raise HTTPException(409, "rack or slot inhibited")
         w = Work(slot_id, Priority.HIGH, body.kind, body.policy, "api")
+        carrier = s.carrier_changed_ms
         await rt.store.log(rt.rack, slot_id, w.trace, "queued", **body.model_dump())
+        if (
+            not rt.ready
+            or slot_id in rt.switching
+            or slot_id in rt.macros.reserved()
+            or slot(rack_id, slot_id).data is not s
+            or s.carrier_changed_ms != carrier
+        ):
+            await rt.store.log(rt.rack, slot_id, w.trace, "skipped")
+            raise HTTPException(409, "机位已切换或被宏接管，请重新核对画面")
         rt.arb.submit(w)
         rt.broadcast()
         return {"trace_id": w.trace}
 
-    @app.post(root + "/{command}")
-    async def rack_control(rack_id: str, command: Literal["pause", "resume"]) -> dict[str, Any]:
+    @app.post(root + "/auto-cruise")
+    async def cruise(rack_id: str, body: Cruise) -> dict[str, Any]:
         rack(rack_id)
-        if rt.owner:
-            raise HTTPException(409, "评测让路中")
-        rt.breaker.paused = command == "pause"
+        if body.enabled and not rt.ready:
+            raise HTTPException(409, "机柜暂停或未就绪，无法开启自动巡航")
+        if rt.auto_cruise_enabled != body.enabled:
+            rt.set_auto_cruise(body.enabled)
+            await rt.store.log(rt.rack, None, trace_id(), "auto_cruise", enabled=body.enabled)
+        return rt.status()
+
+    @app.post(root + "/pause")
+    async def pause(rack_id: str) -> dict[str, Any]:
+        return await rack_control(rack_id, True)
+
+    @app.post(root + "/resume")
+    async def resume(rack_id: str) -> dict[str, Any]:
+        return await rack_control(rack_id, False)
+
+    async def rack_control(rack_id: str, paused: bool) -> dict[str, Any]:
+        rack(rack_id)
+        rt.breaker.paused = paused
+        if paused:
+            rt.invalidate_surveys()
+        else:
+            rt.telemetry.set()
         rt.arb.changed.set()
         await rt.breaker.persist()
-        await rt.store.log(rt.rack, None, trace_id(), command)
+        await rt.store.log(rt.rack, None, trace_id(), "pause" if paused else "resume")
         rt.broadcast()
         return rt.status()
 
@@ -169,8 +219,8 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         rack_id: str, slot_id: str, command: Literal["pause", "resume"]
     ) -> SlotSnapshot:
         f = slot(rack_id, slot_id)
-        if rt.owner:
-            raise HTTPException(409, "评测让路中")
+        if command == "resume" and slot_id in rt.switching:
+            raise HTTPException(409, "正在切换载体，请核对挂载结果后再恢复")
         f.pause(command == "pause", now_ms())
         await rt.store.save_slot(rt.rack, f.data)
         await rt.store.log(rt.rack, slot_id, trace_id(), command)

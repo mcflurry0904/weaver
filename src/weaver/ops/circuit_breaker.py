@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from enum import StrEnum
 
 import httpx
@@ -13,6 +14,7 @@ class CircuitState(StrEnum):
     CLOSED = "CLOSED"
     RECOVERING = "RECOVERING"
     CIRCUIT_OPEN = "CIRCUIT_OPEN"
+    OPEN = CIRCUIT_OPEN
 
 
 class AlarmCircuitBreaker:
@@ -45,7 +47,13 @@ class AlarmCircuitBreaker:
         if self.state == CircuitState.CLOSED:
             self.state = CircuitState.RECOVERING
 
-    async def recover(self, *, manual: bool = False, reset: bool = True) -> bool:
+    async def recover(
+        self,
+        *,
+        manual: bool = False,
+        reset: bool = True,
+        can_recover: Callable[[], bool] | None = None,
+    ) -> bool:
         async with self.lock:
             if manual and self.state != CircuitState.CIRCUIT_OPEN:
                 return False
@@ -59,6 +67,11 @@ class AlarmCircuitBreaker:
             await self.store.log(
                 self.gw.rack, None, key, "breaker.frozen", reason=str(alarm), manual=manual
             )
+            # 待命时只锁定本地，避免替正在使用网关的外部操作员复位。
+            if can_recover is not None and not can_recover():
+                self.state = CircuitState.CIRCUIT_OPEN
+                await self.persist()
+                return False
             # CRITICAL owns the same window as business work. No queued task may bypass the latch.
             async with self.arb.lock:
                 for i in range(1 if manual else min(2, self.cfg.max_reset_attempts)):
@@ -66,6 +79,8 @@ class AlarmCircuitBreaker:
                         await asyncio.sleep(self.cfg.backoff_ms * 2**i / 1000)
                     if self.state != CircuitState.RECOVERING:
                         return False
+                    if can_recover is not None and not can_recover():
+                        break
                     generation = self.generation
                     trace = trace_id()
                     try:

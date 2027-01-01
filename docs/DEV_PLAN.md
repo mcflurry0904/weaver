@@ -1,20 +1,27 @@
 # Weaver 验收记录
 
+## 静默待命验收（2026-12-31）
+
+- Ruff、mypy、220 项 pytest、默认和 virtual 配置校验、TypeScript、离线 Vite 构建全部通过。启动参数覆盖优先级、旧任务重启挂起、外部占用、低电量、WS 重连、巡航撤回和急停均有离线回归。
+- 真实 `weaver serve` 与本地八机模拟网关、mock 后端的魔法布服务联调。冷启动网关写请求 0 次，八槽都显示待命。Playwright 验证手控、全局巡航启停、动态宏待审放行、回到待命、急停复位、软暂停恢复和 SSE 重连。浏览器错误和龙门冲突均为 0。启动截图见 `artifacts/standby.png`，控制台联调日志见 `artifacts/standby_ui.log`。未接入实体机柜或付费模型。
+
+## Weaver v2.1 验收（2026-12-30）
+
+- 后端通过 Ruff、mypy、默认和 virtual 配置校验。201 项测试通过，行覆盖率 95%。八槽并发回归首次运行超时，单独复测和整套复测都保持原 25 秒时限。Windows 复测仅对测试进程请求正常执行速度，限制 OpenCV 和 BLAS 的线程数。
+- 前端通过 TypeScript 与离线 Vite 构建，产物由 FastAPI 托管。Playwright 在 1600×980 验证八槽投影、横梁遮挡、避障巡检、裁切、策略持久化、分镜、队列、急停和复位、泳道与 SSE 重连。预览在 `artifacts/ui_v2_1_preview/`。
+- 真实 magic-cloth Provider 使用 mock 后端，上报四块布匹并续租。phone_01 挂载 playground，选 whack、seed 42、theme pool。下发 play_whack，单步确认后读取同一 trace 的两张 360×800 图，计数从 05 增至 06。挂卸均返回 200。最后一轮收尾时 Provider 报告一次连接重试，最终注销成功，注册表为空。浏览器错误和龙门冲突均为零。画面与动作来自八机模拟网关，本轮未接入 ADB 或实体设备。
+
 ## Weaver v2 验收（2026-12-29）
 
 | 里程碑 | 核对范围 | 门禁 |
 | --- | --- | --- |
 | M12 | SQLite 增量建表、五个技能、审批与新鲜度、重启保护 | Ruff、mypy、166 项测试 |
-| M13 | ASGI、SSE、占锁急停、让路和去噪 | Ruff、mypy、173 项测试 |
+| M13 | ASGI、SSE、占锁急停和去噪 | Ruff、mypy、173 项测试 |
 | M14 | React 18、Ant Design 5、Vite 和静态入口 | typecheck、build、30 项管理接口测试 |
 | M15 | 真 CLI、本地 HTTP/WS、八机模拟画面、Playwright | 1440×900，浏览器错误 0，急停和复位各 1，龙门冲突 0 |
 | M16 | 旧库迁移、并发复位与急停、延迟的 WS 告警、操作说明 | Ruff、mypy、176 项测试、两组配置校验、TypeScript 和生产构建全部通过 |
 
 本轮 Python 行覆盖率 95%。宏引擎 97%，审批 95%，编排器 95%，仲裁器 100%，v2 API 98%，事件通道 100%，存储 92%，标定 87%。Windows 后台节能限速时，部分依赖真实时钟的测试曾超时。复验仅对本次测试进程请求正常执行速度，并限制数值库线程数。原有测试、时钟和安全时限均未调整。
-
-在根目录激活虚拟环境并按 README 准备前端依赖。执行 `npm --prefix frontend run test:e2e`，验收脚本在回环临时端口启动真实 Weaver 管理服务，使用独立的数据库和相机图像。验证接收快照、分镜回看、模板下发、HITL 放行、切换全托管、硬件急停二次确认、冻结与复位、评测接管与交还、自然语言预览、模拟消息、泳道和 SSE 自动重连。脚本不启动真实机柜，不调用付费模型。
-
-截图在 `artifacts/ui_v2_preview/`，依次为 `01_cockpit_default.png`、`02_hitl_step_approval.png`、`03_floating_queue_expanded.png` 和 `04_estop_confirm_modal.png`。这些文件和构建目录只留在本地。模拟服务的端口和耗时随运行变化，不能作为实机时延或安全认证依据。
 
 ## Wave 2 本轮复验（2026-12-20）
 

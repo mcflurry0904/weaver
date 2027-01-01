@@ -100,8 +100,8 @@ async def test_overlay_allowlist(admin):
     c, rt = admin
     trace = trace_id()
     out = Artifacts(rt.cfg.artifacts, trace)
-    out.overlay("verification", np.zeros((10, 10, 3), np.uint8))
-    filename = "01-verification.png"
+    out.overlay("preview", np.zeros((10, 10, 3), np.uint8))
+    filename = "01-preview.png"
     url = f"/api/v1/traces/{trace}/artifacts/"
     assert (await c.get(url + filename)).status_code == 404
     await rt.store.log(rt.rack, "phone_01", trace, "snapshot", file=filename)
@@ -143,6 +143,7 @@ async def test_supervisor_fails_closed(admin):
 
 async def test_sentry_and_failed_calibration(admin, monkeypatch):
     c, rt = admin
+    rt.set_auto_cruise(True)
     key = "phone_01"
     rt.current = Work("phone_02")
     rt._changes({key: 9.0})

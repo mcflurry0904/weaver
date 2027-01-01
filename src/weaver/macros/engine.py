@@ -1,12 +1,14 @@
 from collections.abc import Callable
 from typing import Any
 
+from ..cloths.models import Skill
+from ..cloths.registry import ProviderRegistry
 from ..models import ExecutionMode, SlotSnapshot
 from ..scheduler.arbiter import Work
 from ..scheduler.fsm import SlotStateMachine
 from ..storage.store import StateStore
 from .models import Decision, HitlDecision, MacroGoal, MacroRun
-from .skills import MacroParser, RuleParser, registry
+from .skills import VISUAL_SKILLS, MacroParser, RuleParser, cloth_steps, registry
 
 
 class Conflict(ValueError):
@@ -16,7 +18,15 @@ class Conflict(ValueError):
 class MacroEngine:
     """同一事件循环内先检查并转换，再异步持久化。等待人工时不占用龙门。"""
 
-    def __init__(self, rack: str, store: StateStore, parser: MacroParser | None = None):
+    def __init__(
+        self,
+        rack: str,
+        store: StateStore,
+        parser: MacroParser | None = None,
+        *,
+        cloths: ProviderRegistry | None = None,
+    ):
+        self.cloths = cloths
         self.rack = rack
         self.store = store
         self.parser = parser or RuleParser()
@@ -33,30 +43,88 @@ class MacroEngine:
             self.emit(event, run.slot_id, run.summary())
         return run
 
-    async def restore(self) -> None:
+    async def restore(self, *, hold_queued: bool = False) -> None:
         for run in await self.store.macro_runs(self.rack):
             self.position = max(self.position, run.position)
-            if run.status == "RUNNING":
+            if any(step.mock for step in run.steps):
+                run.current.error = "旧版模拟任务不可执行，请重新挂载后下发"
+                run.transition("FAILED")
+                await self.save(run)
+            elif run.status == "RUNNING":
                 run.current.error = "服务中断，动作结果未知，禁止重放"
                 run.transition("FAILED")
                 await self.save(run)
             else:
                 self.queue[run.run_id] = run
-                if run.status == "APPROVED":
+                if hold_queued and run.status == "QUEUED":
+                    # 重启前的排队任务不能在待命启动时自行取景或落笔。
+                    run.current.intent = run.current.overlay_url = None
+                    run.current.error = "待命启动已挂起上次指令，请重算或中止"
                     run.transition("AWAITING_APPROVAL")
                     await self.save(run)
+                elif run.status == "APPROVED":
+                    run.transition("AWAITING_APPROVAL")
+                    await self.save(run)
+
+    def catalog(
+        self, kind: str | None, cartridge: str | None, provider: str | None
+    ) -> list[dict[str, Any]]:
+        items = [s.template() for s in registry.skills.values() if s.matches(kind, cartridge)]
+        if self.cloths and kind == "magic_cloth" and cartridge:
+            for service, cloth in self.cloths.available(provider, cartridge):
+                for skill in cloth.skills:
+                    item = skill.model_dump() | dict(
+                        provider_id=service.provider_id, target_kind=kind, cartridge_ids=[cartridge]
+                    )
+                    if skill.skill not in VISUAL_SKILLS:
+                        item["unavailable_reason"] = "尚未装配该技能的本地视觉策略"
+                    items.append(item)
+        return items
+
+    def cloth_skill(self, name: str, cartridge: str | None, provider: str | None) -> Skill:
+        if not self.cloths or not cartridge:
+            raise ValueError("未指定已注册的布匹")
+        matches = [
+            skill
+            for _, cloth in self.cloths.available(provider, cartridge)
+            for skill in cloth.skills
+            if skill.skill == name
+        ]
+        if len(matches) != 1:
+            raise ValueError("请确认服务在线，并指定唯一的服务、布匹和技能")
+        return matches[0]
+
+    async def parse(
+        self, text: str, kind: str | None, cartridge: str | None, provider: str | None
+    ) -> MacroGoal:
+        goal = await self.parser.parse(text)
+        if kind == "magic_cloth":
+            skill = self.cloth_skill(goal.skill, cartridge, provider)
+            cloth_steps(skill, goal)
+        else:
+            registry.validate(goal, kind, cartridge)
+        return goal
 
     async def enqueue(
         self, slot: SlotSnapshot, goal: MacroGoal, mode: ExecutionMode | None = None
     ) -> MacroRun:
-        skill = registry.validate(goal, slot.target_kind, slot.cartridge_id)
+        if slot.target_kind == "magic_cloth":
+            if not slot.cloth_provider_id:
+                raise ValueError("请先挂载魔法布")
+            advertised = self.cloth_skill(goal.skill, slot.cartridge_id, slot.cloth_provider_id)
+            label = advertised.label
+            steps = cloth_steps(advertised, goal)
+        else:
+            skill = registry.validate(goal, slot.target_kind, slot.cartridge_id)
+            label = skill.label
+            steps = skill.expand(goal.params)
         self.position += 1
         run = MacroRun(
             rack_id=self.rack,
             slot_id=slot.slot_id,
             goal=goal,
-            label=skill.label,
-            steps=skill.expand(goal.params),
+            label=label,
+            steps=steps,
             execution_mode=mode or slot.default_execution_mode,
             position=self.position,
         )
@@ -78,11 +146,7 @@ class MacroEngine:
             step = run.current
             s = slots[key].data
             cal = step.phase == "recalibrate"
-            if (
-                s.paused
-                or s.hot
-                or (not cal and (s.faulted or s.drift or now < s.cooldown_until_ms))
-            ):
+            if s.paused or s.hot or (not cal and (s.faulted or s.drift)):
                 continue
             return Work(
                 key,

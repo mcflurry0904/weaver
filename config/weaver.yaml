@@ -27,6 +27,7 @@ park_mm: [0, 0]
 anchor_slots: [phone_01, phone_02]
 
 scheduler:
+  autostart: false
   min_active: 2
   max_active: 2
   burst_actions_min: 4
@@ -44,6 +45,7 @@ scheduler:
 power_thermal:
   start_pct: 30
   stop_pct: 80
+  manual_charge_cutoff_pct: 95.0
   max_concurrent_charging: 2
   temp_high_c: 42.0
   temp_recover_c: 36.0

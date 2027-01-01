@@ -17,7 +17,7 @@ def test_paths(tmp_path, monkeypatch):
     assert resolve_weaver_config_path() == path
     monkeypatch.setenv("WEAVER_CONFIG", str(path))
     assert load_config().slot_id == "custom"
-    assert load_config(preset="virtual").hand.fov_deg == 60
+    assert load_config(preset="virtual").hand.fov_deg == 105
     with pytest.raises(ValueError):
         resolve_weaver_config_path(path, "virtual")
     with pytest.raises(ValueError):

@@ -129,4 +129,37 @@ class FeedPolicy(VisualPolicy):
                     "card_phase",
                     shift_px=float(max(1, round(height * 0.26 / pitch)) * pitch),
                 )
+        visual = _verify_visual_scroll(before.image, after.image)
+        if visual is not None:
+            return visual
         return Verification(False, "no_scroll")
+
+
+def _verify_visual_scroll(before: np.ndarray, after: np.ndarray) -> Verification | None:
+    if before.shape != after.shape:
+        return None
+    h, w = before.shape[:2]
+    if h < 200 or w < 100:
+        return None
+    vp_y0, vp_y1 = int(0.15 * h), int(0.86 * h)
+    x0, x1 = int(0.08 * w), int(0.92 * w)
+    if float(cv2.absdiff(before[vp_y0:vp_y1, x0:x1], after[vp_y0:vp_y1, x0:x1]).mean()) < 3.0:
+        return None
+    t_y0, t_y1 = int(0.44 * h), int(0.80 * h)
+    tpl = before[t_y0:t_y1, x0:x1]
+    if float(np.std(tpl)) < 10.0:
+        return None
+    s_y0, s_y1 = int(0.12 * h), int(0.82 * h)
+    search = after[s_y0:s_y1, x0:x1]
+    res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, max_loc = cv2.minMaxLoc(res)
+    shift_px = float(t_y0 - (s_y0 + max_loc[1]))
+    zero_idx = t_y0 - s_y0
+    zero_val = float(res[zero_idx, 0]) if 0 <= zero_idx < res.shape[0] else 0.0
+    if (
+        max_val >= 0.65
+        and max_val >= zero_val + 0.12
+        and max(18.0, 0.04 * h) <= shift_px <= 0.45 * h
+    ):
+        return Verification(True, "visual_scroll", shift_px=shift_px)
+    return None

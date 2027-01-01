@@ -12,9 +12,10 @@ from .geometry import Matrix, canvas_size, ordered, rectify
 
 
 def hand_projection(frame: CameraFrame, slot: Slot, mount: HandMount) -> Matrix:
-    """Pinhole camera aimed at (gantry_x, gantry_y, target_z_mm). World axes: right, down, height."""
+    """Pinhole camera aimed at (gantry_x + tx, gantry_y + ty, target_z_mm)."""
     offset = np.asarray(mount.offset_mm, dtype=np.float64)
-    aim = np.array([0.0, 0.0, mount.target_z_mm], dtype=np.float64) - offset
+    tx, ty = mount.target_offset_mm
+    aim = np.array([tx, ty, mount.target_z_mm], dtype=np.float64) - offset
     forward = aim / np.linalg.norm(aim)
     right = np.cross(forward, [0.0, 1.0, 0.0])
     right /= np.linalg.norm(right)
@@ -84,7 +85,30 @@ def find_cards(image: Image) -> tuple[float, ...]:
         (((gray > 25) & (gray < 185)).sum(axis=1) >= 6) & ((gray > 200).mean(axis=1) > 0.28)
     )
     bands = np.split(rows, np.where(np.diff(rows) > 3)[0] + 1)
-    return tuple(float(b.mean() + 70) for b in bands if 3 <= len(b) <= 23)
+    legacy = tuple(float(b.mean() + 70) for b in bands if 3 <= len(b) <= 23)
+    if len(legacy) >= 2:
+        return legacy
+    # 彩色信息流兜底：排除低饱和度靶纸和空白屏，按高饱和度媒体/文字行聚类卡片。
+    h, w = image.shape[:2]
+    y0, y1 = int(h * 0.14), int(h * 0.88)
+    x0, x1 = int(w * 0.06), int(w * 0.94)
+    vp = image[y0:y1, x0:x1]
+    if vp.size == 0:
+        return legacy
+    hsv = cv2.cvtColor(vp, cv2.COLOR_BGR2HSV)
+    mean_sat = float(hsv[:, :, 1].mean())
+    if mean_sat < 12.0 and float(vp.std()) < 15.0:
+        return legacy
+    if mean_sat < 20.0 and find_target(image) is not None:
+        return legacy
+    row_sat = hsv[:, :, 1].mean(axis=1)
+    row_std = vp.std(axis=1).mean(axis=1)
+    active = np.flatnonzero((row_sat >= 35.0) | (row_std >= 28.0))
+    if len(active) < 6:
+        return legacy
+    clusters = np.split(active, np.where(np.diff(active) > 10)[0] + 1)
+    cards = tuple(float(c.mean() + y0) for c in clusters if len(c) >= 18)
+    return cards if len(cards) >= 2 else legacy
 
 
 class ScreenAnalyzer:

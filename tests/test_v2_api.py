@@ -6,8 +6,11 @@ import numpy as np
 import pytest
 from test_admin_api import BASE, SINGLE
 from test_admin_api import admin as admin
+from test_macros import cabinet as cabinet
 from test_macros import tick
+from test_runner_e2e_mock import rack as rack
 
+from weaver.api.app import create_app
 from weaver.clients.gateway import Event
 from weaver.config import WeaverConfig
 from weaver.models import PowerReading
@@ -19,21 +22,37 @@ API = "/api/v1"
 MAC = API + "/macros"
 
 
-async def test_commands(admin):
-    c, rt = admin
-    assert len((await c.get(MAC + "/catalog")).json()) == 5
-    assert len((await c.get(MAC + "/catalog?target_kind=magic_cloth&cartridge_id=qq")).json()) == 2
+@pytest.fixture
+async def connected(cabinet):
+    rt, _, _ = cabinet
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(rt.cfg, rt)), base_url="http://test"
+    ) as client:
+        yield client, rt
+
+
+async def test_commands(connected):
+    c, rt = connected
+    assert len((await c.get(MAC + "/catalog")).json()) == 3
+    assert (await c.get(MAC + "/catalog?target_kind=magic_cloth")).json() == []
     assert (await c.post(MAC + "/parse", json={"text": "???"})).status_code == 422
     assert (await c.get(MAC + "/unknown")).status_code == 404
     profile = dict(
-        target_kind="magic_cloth", display_label="消息演示", default_execution_mode="step_by_step"
+        display_label="巡航测试", control_mode="macro", default_execution_mode="step_by_step"
     )
-    assert (await c.patch(SINGLE + "/profile", json=profile)).json()["cartridge_id"] == "qq"
-    assert (await rt.store.slots(rt.rack))["phone_01"].display_label == "消息演示"
-    result = await c.post(MAC + "/parse", json={"text": "对A打字发送-你好呀"})
-    assert result.json()["params"]["text"] == "你好呀"
+    rt.slots["phone_01"].active = True
+    assert (await c.patch(SINGLE + "/profile", json=profile)).json()["control_mode"] == "macro"
+    rt.scheduler.refill(0)
+    assert not rt.slots["phone_01"].active
+    assert (await rt.store.slots(rt.rack))["phone_01"].display_label == "巡航测试"
+    rt._schedule()
+    assert not rt.arb.ready
+    result = await c.post(MAC + "/parse", json={"text": "连击 3 次靶心"})
+    assert result.json()["params"]["count"] == 3
     assert not rt.macros.queue
-    assert (await c.post(SINGLE + "/macros", json={"skill": "target_burst"})).status_code == 422
+    assert (
+        await c.post(SINGLE + "/macros", json={"skill": "feed_browse_engage"})
+    ).status_code == 422
     ids = [
         (await c.post(SINGLE + "/macros", json=result.json())).json()["run_id"] for _ in range(3)
     ]
@@ -41,17 +60,26 @@ async def test_commands(admin):
     assert (await c.post(BASE + "/macros/reorder", json={"run_ids": ids})).json()[0][
         "run_id"
     ] == ids[0]
-    assert (await c.patch(SINGLE + "/profile", json=profile)).status_code == 409
+    assert (
+        await c.patch(SINGLE + "/profile", json={"cartridge_id": "feed_scroll"})
+    ).status_code == 409
     assert (await c.get(BASE + "/macros")).json()[1]["source"] == "macro_manual"
     path = MAC + "/" + ids[0]
     assert (await c.post(path + "/approve")).status_code == 409
     stream = rt.hub.stream("phone_01", rt.snapshot)
     await anext(stream)
     await tick(rt)
-    names = [(await anext(stream)).splitlines()[0] for _ in range(3)]
-    assert "event: hitl.pending" in names
+    async with asyncio.timeout(2):
+        while not (await anext(stream)).startswith("event: hitl.pending"):
+            pass
     assert (await c.post(path + "/replan")).json()["status"] == "QUEUED"
     await tick(rt)
+    changed = {"default_execution_mode": "hitl_assisted"}
+    assert (await c.patch(SINGLE + "/profile", json=changed)).status_code == 200
+    assert all(run.execution_mode == "hitl_assisted" for run in rt.macros.queue.values())
+    assert (await rt.store.slots(rt.rack))["phone_01"].default_execution_mode == "hitl_assisted"
+    assert (await c.get(path)).json()["status"] == "AWAITING_APPROVAL"
+    assert (await c.patch(SINGLE + "/profile", json=profile)).status_code == 200
     assert (await c.post(path + "/approve")).json()["status"] == "APPROVED"
     await tick(rt)
     assert (await c.patch(path + "/mode", json=dict(execution_mode="autonomous"))).json()[
@@ -111,29 +139,13 @@ async def test_controls_and_audit(admin, monkeypatch):
         assert not rt.ready
 
 
-async def test_eval_handoff(admin, monkeypatch):
+async def test_removed_routes_and_soft_pause(admin):
     c, rt = admin
-
-    async def fake(url, **kwargs):
-        if "8780" in url:
-            return httpx.Response(200)
-        raise httpx.ConnectError("offline")
-
-    monkeypatch.setattr(rt.http, "get", fake)
-    status = (await c.get(API + "/ecosystem/status")).json()
-    assert status["eval"]["online"] and not status["arena"]["online"]
-    path = BASE + "/eval-handoff"
-    async with rt.arb.lock:
-        req = asyncio.create_task(c.post(path, json=dict(enabled=True, owner="loom-arena")))
-        async with asyncio.timeout(2):
-            while rt.ready:
-                await asyncio.sleep(0.01)
-        assert not req.done()
-    assert (await req).json()["eval_owner"] == "loom-arena"
-    assert await rt.store.handoff(rt.rack) == "loom-arena"
-    for url in [BASE + "/pause", SINGLE + "/resume", SINGLE + "/tasks", MAC + "/a/cancel"]:
-        assert (await c.post(url, json={})).status_code == 409
-    assert (await c.post(path, json=dict(enabled=False))).json()["ready"]
+    assert (await c.get(API + "/ecosystem/status")).status_code == 404
+    assert (await c.post(BASE + "/eval-handoff", json={"enabled": True})).status_code == 404
+    assert (await c.post(BASE + "/pause")).json()["paused"]
+    assert not rt.ready and (await rt.store.rack(rt.rack))[0]
+    assert (await c.post(BASE + "/resume")).json()["ready"]
 
 
 async def test_visual_history(admin):
@@ -149,7 +161,9 @@ async def test_visual_history(admin):
         ("dispatch", dict(macro_run_id="abc", source="macro_manual")),
         ("intent", dict(intent={"type": "tap"})),
         ("snapshot", dict(stage="before", file="01-before.png")),
+        ("snapshot", dict(stage="preview", file="02-preview.png")),
         ("snapshot", dict(stage="after", file="03-after.png")),
+        ("snapshot", dict(stage="verification", file="04-verification.png")),
         ("completed", {}),
     ]:
         await rt.store.log(rt.rack, "phone_01", trace, kind, **body)
@@ -157,6 +171,8 @@ async def test_visual_history(admin):
     assert (
         item["status"] == "completed"
         and item["before_url"].endswith("before.png")
+        and item["after_url"].endswith("03-after.png")
+        and item["overlay_url"].endswith("02-preview.png")
         and item["action_type"] == "tap"
     )
     assert (await c.get(BASE + "/swimlane")).json()[0]["macro_run_id"] == "abc"
@@ -217,16 +233,11 @@ async def test_slow_subscriber():
     assert not hub.listeners
 
 
-async def test_stop_overtakes_recovery_and_freezes_review(admin, monkeypatch):
+async def test_stop_overtakes_recovery_and_freezes_review(connected, monkeypatch):
     from weaver.clients.gateway import Alarm
 
-    c, rt = admin
-    await c.patch(SINGLE + "/profile", json={"target_kind": "magic_cloth"})
-    run = (
-        await c.post(
-            SINGLE + "/macros", json={"skill": "like_latest_post", "params": {"target": "A"}}
-        )
-    ).json()
+    c, rt = connected
+    run = (await c.post(SINGLE + "/macros", json={"skill": "target_burst"})).json()
     await tick(rt)
     assert rt.macros.get(run["run_id"]).status == "AWAITING_APPROVAL"
     calls = []

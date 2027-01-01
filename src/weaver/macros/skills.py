@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 from pydantic import Field
 
+from ..cloths.models import Skill, check_params
 from ..models import Contract
 from .models import MacroGoal, MacroStep
 
@@ -15,14 +16,6 @@ class Count(Contract):
 
 class Browse(Count):
     engage: bool = Field(default=True, title="浏览后点按卡片")
-
-
-class Contact(Contract):
-    target: str = Field(min_length=1, max_length=64, pattern=r"\S", title="联系人")
-
-
-class Message(Contact):
-    text: str = Field(min_length=1, max_length=500, pattern=r"\S", title="消息内容")
 
 
 @dataclass(frozen=True)
@@ -77,21 +70,6 @@ def browse(p: dict[str, Any]) -> list[MacroStep]:
     return steps
 
 
-def conversation(p: dict[str, Any]) -> list[MacroStep]:
-    name = p["target"]
-    actions = [("find", f"定位联系人 {name}")]
-    if "text" in p:
-        actions.extend([("compose", f"填写消息「{p['text']}」"), ("send", f"发送给 {name}")])
-    else:
-        actions.append(("like", f"点赞 {name} 的最新动态"))
-    return [
-        MacroStep(
-            phase=phase, description="模拟 · " + desc, mock=True, risk=phase in ("send", "like")
-        )
-        for phase, desc in actions
-    ]
-
-
 class Registry:
     def __init__(self) -> None:
         self.skills: dict[str, MacroSkill] = {}
@@ -125,19 +103,33 @@ for template in [
         Contract,
         lambda p: [MacroStep(phase="recalibrate", description="检查四角并提交标定", risk=True)],
     ),
-    MacroSkill(
-        "send_message",
-        "发送消息 · 模拟",
-        "magic_cloth",
-        ("qq", "keyboard_dojo"),
-        Message,
-        conversation,
-    ),
-    MacroSkill(
-        "like_latest_post", "点赞最新动态 · 模拟", "magic_cloth", ("qq",), Contact, conversation
-    ),
 ]:
     registry.register(template)
+
+
+# 目录只声明能力和入参。实际动作由本地已知的视觉策略决定，不能执行服务下发的指令。
+TAP_SKILLS = {"play_whack", "target_burst"}
+FEED_SKILLS = {"swipe_cards", "browse_feed", "feed_browse_engage"}
+VISUAL_SKILLS = TAP_SKILLS | FEED_SKILLS
+
+
+def cloth_steps(skill: Skill, goal: MacroGoal) -> list[MacroStep]:
+    check_params(skill.parameters, goal.params)
+    params = goal.params
+    if skill.skill in TAP_SKILLS:
+        count = Count(count=params.get("rounds", params.get("count", 1))).count
+        steps = burst({"count": count})
+    elif skill.skill in FEED_SKILLS:
+        options = Browse(
+            count=params.get("count", 1),
+            engage=params.get("engage", skill.skill != "swipe_cards"),
+        )
+        steps = browse(options.model_dump())
+    else:
+        raise ValueError("该技能尚未装配本地视觉策略")
+    for i, step in enumerate(steps, 1):
+        step.description = f"{skill.label} · {i}/{len(steps)} · {step.description}"
+    return steps
 
 
 class MacroParser(Protocol):
@@ -157,6 +149,10 @@ class RuleParser:
             return MacroGoal(skill="like_latest_post", params=dict(target=match[1]))
         if match := re.fullmatch(r"点赞(.+?)的最新动态", text):
             return MacroGoal(skill="like_latest_post", params=dict(target=match[1]))
+        if match := re.fullmatch(r"(?:追光)?打地鼠(?:连击)?\s*(\d+)\s*(?:轮|次)?", text):
+            return MacroGoal(skill="play_whack", params={"rounds": int(match[1])})
+        if match := re.fullmatch(r"(?:滑卡片|海报滑滑乐连滑|滑动海报)\s*(\d+)\s*(?:次|张)?", text):
+            return MacroGoal(skill="swipe_cards", params={"count": int(match[1])})
         if text in {"重标定", "视觉重标定", "重新标定"}:
             return MacroGoal(skill="recalibrate_slot")
         if match := re.fullmatch(

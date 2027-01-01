@@ -29,7 +29,7 @@ try {
     if ($LASTEXITCODE) {throw "前端构建失败"}
     & $python scripts/verify_ui_v2.py
     if ($LASTEXITCODE) {throw "控制台交互验收失败"}
-    Write-Output "多槽离线复验通过，截图见 artifacts/ui_v2_preview/"
+    Write-Output "多槽离线复验通过，截图见 artifacts/ui_v2_1_preview/"
 } finally {
     $env:PATH=$oldPath
     $env:WEAVER_API_PORT=$oldPort

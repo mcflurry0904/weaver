@@ -17,14 +17,16 @@ references:
 bezel_mm: 0
 hand:
   offset_mm: [0.0, 45.20386416120654, 78.0]
-  fov_deg: 60
+  fov_deg: 105
   plane_z_mm: 13.0
   target_z_mm: 13.0
-  # 同时观察顶部计数、左侧标题列和中央靶环，压头柱与电磁铁避开屏幕有效区域。
-  hover_dx_mm: -37
-  hover_dy_mm: -20
+  target_offset_mm: [0.0, 58.0]
+  # 保持压头与电磁铁位于手机顶边上方，完整俯视整块屏幕且无黑边裁切或自遮挡。
+  hover_dx_mm: 0
+  hover_dy_mm: -78
 
 scheduler:
+  autostart: false
   min_active: 2
   max_active: 2
   burst_actions_min: 4
@@ -48,6 +50,7 @@ scheduler:
 power_thermal:
   start_pct: 30
   stop_pct: 80
+  manual_charge_cutoff_pct: 95.0
   max_concurrent_charging: 2
   temp_high_c: 42.0
   temp_recover_c: 36.0

@@ -6,7 +6,7 @@ from websockets.asyncio.server import serve
 
 from weaver.clients.gateway import Alarm, GatewayClient
 from weaver.config import BreakerConfig, PowerConfig, WeaverConfig
-from weaver.models import PowerReading, SlotSnapshot
+from weaver.models import PowerControlMode, PowerReading, SlotSnapshot
 from weaver.ops.circuit_breaker import AlarmCircuitBreaker, CircuitState
 from weaver.ops.power_thermal import PowerThermalGuard
 from weaver.scheduler.arbiter import RackArbiter
@@ -62,6 +62,12 @@ async def test_thermal_and_quota(store):
         assert changes == [("c", True), ("b", True)]
         guard.ingest({"c": PowerReading(charging=True, battery_pct=29, temp_c=41)})
         assert not guard.plan()
+        guard.ingest({"c": PowerReading(charging=True, temp_c=42)})
+        await guard.reconcile(can_start=lambda: False)
+        assert changes == [("c", True), ("b", True), ("c", False)]
+        guard.ingest({"c": PowerReading(charging=False, temp_c=36)})
+        await guard.reconcile(can_start=lambda: True)
+        assert changes[-1] == ("c", True)
         guard.ingest({"c": PowerReading(charging=True, battery_pct=80)})
         await guard.reconcile()
         assert changes[-2:] == [("c", False), ("a", True)]
@@ -174,3 +180,87 @@ async def test_reset_ceiling_and_repeated_manual_release(store):
         assert await cb.recover(manual=True)
         assert not await cb.recover(manual=True)
         assert requests == ["POST", "GET"]
+
+
+async def test_manual_force_on_and_off_with_safety_redlines(store):
+    slots = {k: SlotStateMachine(SlotSnapshot(slot_id=k)) for k in "abc"}
+    changes: list[tuple[str, bool]] = []
+
+    def respond(r):
+        d = {"trace_id": r.headers["x-loom-trace-id"]}
+        key = r.url.path.split("/")[-1]
+        data = json.loads(r.content)
+        changes.append((key, data["charging"]))
+        return httpx.Response(200, json=d | data | {"slot_id": key})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        gw = GatewayClient(WeaverConfig(), http)
+        guard = PowerThermalGuard(
+            PowerConfig(max_concurrent_charging=2, manual_charge_cutoff_pct=95.0),
+            slots,
+            gw,
+            store,
+        )
+
+        # force_on at normal battery (55%) and above stop_pct (85% < 95%) is NOT turned off.
+        slots["a"].data.power_mode = PowerControlMode.FORCE_ON
+        guard.ingest({"a": PowerReading(charging=False, battery_pct=55, temp_c=30)})
+        await guard.reconcile(auto_enabled=lambda: False)
+        assert changes[-1] == ("a", True)
+        guard.ingest({"a": PowerReading(charging=True, battery_pct=85, temp_c=32)})
+        assert not guard.plan(auto_enabled=True)
+        assert not guard.plan(auto_enabled=False)
+
+        # force_off at low battery (20%) is NOT started and cuts off if charging=True.
+        slots["b"].data.power_mode = PowerControlMode.FORCE_OFF
+        guard.ingest({"b": PowerReading(charging=True, battery_pct=20, temp_c=30)})
+        await guard.reconcile(auto_enabled=lambda: True)
+        assert changes[-1] == ("b", False)
+        guard.ingest({"b": PowerReading(charging=False, battery_pct=15, temp_c=30)})
+        assert not guard.plan(auto_enabled=True)
+
+        # Redline 3: force_on counts toward max_concurrent_charging quota.
+        slots["c"].data.power_mode = PowerControlMode.FORCE_ON
+        guard.ingest({"c": PowerReading(charging=False, battery_pct=50, temp_c=30)})
+        await guard.reconcile(auto_enabled=lambda: True)
+        assert changes[-1] == ("c", True)
+        slots["b"].data.power_mode = PowerControlMode.AUTO
+        guard.ingest({"b": PowerReading(charging=False, battery_pct=15, temp_c=30)})
+        assert not guard.plan(auto_enabled=True)
+
+        # Redline 1: thermal_high wins even when battery_pct >= manual_charge_cutoff_pct.
+        revoked = guard.ingest({"a": PowerReading(charging=True, battery_pct=96, temp_c=42)})
+        assert len(revoked) == 1 and revoked[0].reason == "thermal_high"
+        assert slots["a"].data.power_mode == PowerControlMode.AUTO and slots["a"].data.hot
+        await guard.reconcile(auto_enabled=lambda: False)
+        assert changes[-1] == ("a", False)
+        events = [
+            e
+            for t in await store.traces(20)
+            for e in await store.events(t["trace_id"])
+            if e["event"] == "power.override_revoked"
+        ]
+        assert any(e["payload"]["reason"] == "thermal_high" for e in events)
+
+        # Redline 2: battery_full auto-releases force_on and cuts charging.
+        revoked = guard.ingest({"c": PowerReading(charging=True, battery_pct=95, temp_c=34)})
+        assert len(revoked) == 1 and revoked[0].reason == "battery_full"
+        assert slots["c"].data.power_mode == PowerControlMode.AUTO
+        await guard.reconcile(auto_enabled=lambda: False)
+        assert changes[-1] == ("c", False)
+        events = [
+            e
+            for t in await store.traces(20)
+            for e in await store.events(t["trace_id"])
+            if e["event"] == "power.override_revoked"
+        ]
+        assert any(e["payload"]["reason"] == "battery_full" for e in events)
+
+
+async def test_standby_skips_auto_low_battery_writes(store):
+    slots = {"a": SlotStateMachine(SlotSnapshot(slot_id="a"))}
+    async with httpx.AsyncClient(trust_env=False) as http:
+        guard = PowerThermalGuard(PowerConfig(), slots, GatewayClient(WeaverConfig(), http), store)
+        guard.ingest({"a": PowerReading(charging=False, battery_pct=10, temp_c=30)})
+        assert guard.plan(auto_enabled=True) == [("a", True)]
+        assert guard.plan(auto_enabled=False) == []

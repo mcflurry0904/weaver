@@ -43,12 +43,14 @@ class Review:
         self.run = run
         self.step = run.current
         self.approved = self.step.intent if run.status == "APPROVED" else None
+        self.risk = ""
         self.step.attempts += 1
         self.step.intent = None
         self.step.overlay_url = None
         self.step.error = None
 
     def check(self, intent: dict[str, Any], risk: str = "") -> None:
+        self.risk = risk
         self.step.intent = intent
         if self.approved is not None:
             if self.approved != intent:
@@ -60,32 +62,11 @@ class Review:
         ):
             raise PendingReview(risk)
 
-    def simulate(self) -> bool:
-        """按审批记录核验模拟流程，末步必须与已确认的联系人和草稿一致。"""
-        params = self.run.goal.params
-        phase = self.step.phase
-        target = params["target"]
-        action = dict(type=phase, target=target)
-        if phase in {"compose", "send"}:
-            action["text"] = params["text"]
-        self.check(action)
-        prior = self.run.steps[: self.run.completed]
-        expected = {"find": [], "compose": ["find"], "send": ["find", "compose"], "like": ["find"]}
-        if [s.phase for s in prior] != expected[phase]:
-            return False
-        return all(
-            s.status == "COMPLETED"
-            and s.intent
-            and s.intent["target"] == target
-            and (s.phase != "compose" or s.intent["text"] == params["text"])
-            for s in prior
-        )
-
     def preview(self, out: Artifacts, stage: str) -> None:
         self.step.overlay_url = f"/api/v1/traces/{out.trace}/artifacts/{out.index:02}-{stage}.png"
 
     def calibration(self, out: Artifacts, points: CalibrationPoints) -> None:
-        self.preview(out, "sentry")
+        self.preview(out, "preview")
         self.check({"type": "recalibrate", "physical_mm": np.round(points.physical_mm, 2).tolist()})
 
     def plan(
@@ -98,35 +79,17 @@ class Review:
         if not isinstance(intent, Tap | Swipe):
             raise PendingReview("置信度不足，未发现可操作目标")
         check_touch(slot, intent)
-        image = obs.image.copy()
-
-        def point(xy: tuple[float, float]) -> tuple[int, int]:
-            x, y = obs.from_screen(slot, xy)
-            return round(x), round(y)
-
-        color = (250, 100, 12)
         risk = ""
         if isinstance(intent, Tap):
-            xy = point(intent.pixel_xy)
-            cv2.circle(image, xy, 32, color, 2, cv2.LINE_AA)
-            cv2.drawMarker(image, xy, color, markerSize=24, thickness=2)
-            if math.dist(xy, (image.shape[1] / 2, image.shape[0] / 2)) > 50:
+            h, w = obs.image.shape[:2]
+            if math.dist(obs.from_screen(slot, intent.pixel_xy), (w / 2, h / 2)) > 50:
                 risk = "目标偏离屏幕中央，需核对"
         else:
             if self.approved and self.approved.get("type") == "swipe":
                 intent = intent.model_copy(update={"duration_ms": self.approved["duration_ms"]})
-            cv2.arrowedLine(
-                image,
-                point(intent.start_px),
-                point(intent.end_px),
-                color,
-                4,
-                cv2.LINE_AA,
-                tipLength=0.12,
-            )
             if len(obs.cards) < 3:
                 risk = "可见卡片较少，需核对"
-        out.overlay("preview", image)
+        out.preview(obs, slot, intent)
         self.preview(out, "preview")
         self.check(intent.model_dump(mode="json"), risk)
         return intent

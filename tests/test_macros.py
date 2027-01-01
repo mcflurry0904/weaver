@@ -81,6 +81,37 @@ async def test_assisted_to_auto(cabinet, rack):
     assert len(rack.patches) == 1 and cal.status == "COMPLETED"
 
 
+async def test_stricter_policy_takes_effect_before_contact(cabinet, rack, monkeypatch):
+    rt, engine, slot = cabinet
+    run = await engine.enqueue(slot, MacroGoal(skill="target_burst"), "autonomous")
+    original = rt.gw.slots
+
+    async def check(trace):
+        slots = await original(trace)
+        if run.current.intent:
+            await engine.mode(run.run_id, "step_by_step")
+        return slots
+
+    monkeypatch.setattr(rt.gw, "slots", check)
+    await tick(rt)
+    assert run.status == "AWAITING_APPROVAL" and not rack.taps
+
+
+async def test_cancelled_drift_does_not_restart(cabinet, monkeypatch):
+    from weaver.loop.runner import DriftDetected
+
+    rt, engine, slot = cabinet
+    run = await engine.enqueue(slot, MacroGoal(skill="target_burst"))
+
+    async def cancel(trace, cal):
+        await engine.decide(run.run_id, "cancel")
+        raise DriftDetected()
+
+    monkeypatch.setattr(rt._runner(Work(slot.slot_id)), "run_managed", cancel)
+    await tick(rt)
+    assert run.status == "CANCELLED" and not await rt.store.macro_runs(rt.rack)
+
+
 async def test_feed_and_uncertain(cabinet, rack):
     rt, m, s = cabinet
     rack.cfg.policy = s.cartridge_id = "feed_scroll"
@@ -105,42 +136,28 @@ async def test_feed_and_uncertain(cabinet, rack):
     assert EngagePolicy().decide(a, rack.slot) is None and not EngagePolicy().verify(a, a)
 
 
-async def test_conversation_and_restore(cabinet, rack):
+async def test_restore(cabinet, rack):
     rt, m, s = cabinet
-    s.target_kind, s.cartridge_id = "magic_cloth", "qq"
-    a = await m.enqueue(s, await m.parser.parse("对A打字发送-你好呀"))
-    assert a.goal.params == dict(target="A", text="你好呀")
-    b = await m.enqueue(s, await m.parser.parse("给A点赞"), "hitl_assisted")
+    a = await m.enqueue(s, MacroGoal(skill="target_burst"))
+    b = await m.enqueue(s, MacroGoal(skill="target_burst"))
     with pytest.raises(Conflict):
         await m.reorder([a.run_id])
-    await m.reorder([b.run_id, a.run_id])
     await tick(rt)
-    await tick(rt)
-    assert b.current.phase == "like" and b.status == "AWAITING_APPROVAL"
     with pytest.raises(Conflict):
-        await m.reorder([a.run_id, b.run_id])
-    await m.decide(b.run_id, "approve")
-    await tick(rt)
-    assert b.status == "COMPLETED"
-    for _ in range(2):
-        await tick(rt)
-        await m.decide(a.run_id, "approve")
-        await tick(rt)
-    await tick(rt)
+        await m.reorder([b.run_id, a.run_id])
     await m.decide(a.run_id, "approve")
-    b = await m.enqueue(s, b.goal)
     b.transition("RUNNING")
     await m.save(b)
     other = MacroEngine(rt.rack, rt.store)
     await other.restore()
     assert other.get(a.run_id).status == "AWAITING_APPROVAL"
     assert (await rt.store.macro_runs(rt.rack, b.run_id))[0].status == "FAILED"
-    assert not rack.calls
+    assert not rack.taps
 
 
 async def test_templates():
     parser = RuleParser()
-    for text in ("点赞A的最新动态", "重标定", "连击 3 次靶心", "浏览信息流2屏并互动"):
+    for text in ("重标定", "连击 3 次靶心", "浏览信息流2屏并互动"):
         goal = await parser.parse(text)
         assert registry.validate(goal).template()["parameters"]["type"] == "object"
     with pytest.raises(ValueError):

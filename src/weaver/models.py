@@ -23,6 +23,12 @@ class PowerReading(Contract):
     fan_rpm: int | None = None
 
 
+class PowerControlMode(StrEnum):
+    AUTO = "auto"
+    FORCE_ON = "force_on"
+    FORCE_OFF = "force_off"
+
+
 class SlotState(StrEnum):
     IDLE = "IDLE"
     ACTIVE_SESSION = "ACTIVE_SESSION"
@@ -34,16 +40,24 @@ class SlotState(StrEnum):
 
 
 ExecutionMode = Literal["step_by_step", "hitl_assisted", "autonomous"]
+ControlMode = Literal["patrol", "macro"]
 TargetKind = Literal["web_mock", "magic_cloth", "real_app"]
 
 
 class SlotSnapshot(PowerReading):
     target_kind: TargetKind = "web_mock"
     cartridge_id: str = "target_grid"
+    carrier_changed_ms: int | None = None
+    cloth_provider_id: str | None = None
+    cloth_route: str | None = None
+    cloth_seed: int | None = None
+    cloth_params: dict[str, str] = Field(default_factory=dict)
+    control_mode: ControlMode = "patrol"
     display_label: str = ""
     default_execution_mode: ExecutionMode = "step_by_step"
     slot_id: str
     state: SlotState = SlotState.IDLE
+    power_mode: PowerControlMode = PowerControlMode.AUTO
     failures: int = 0
     calibration_failures: int = 0
     last_trace_id: str | None = None
@@ -53,6 +67,10 @@ class SlotSnapshot(PowerReading):
     faulted: bool = False
     cooldown_until_ms: int = 0
     completed: int = 0
+
+    @property
+    def patrol_enabled(self) -> bool:
+        return self.control_mode == "patrol" and self.target_kind == "web_mock"
 
 
 class CalibrationPoints(Contract):
@@ -114,6 +132,7 @@ class CameraFrame:
     timestamp_ms: int
     gantry_mm: Point
     z_down: bool
+    jpeg: bytes | None = None
 
 
 @dataclass(frozen=True)

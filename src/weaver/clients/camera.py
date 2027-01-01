@@ -47,7 +47,14 @@ class CameraClient:
                                 raise ValueError("invalid snapshot or resolution")
                             self.last[url] = (ts, fid)
                             return CameraFrame(
-                                np.asarray(image, dtype=np.uint8), fid, ts, position, z == "1"
+                                np.asarray(image, dtype=np.uint8),
+                                fid,
+                                ts,
+                                position,
+                                z == "1",
+                                response.content
+                                if response.content.startswith(b"\xff\xd8")
+                                else None,
                             )
                     await asyncio.sleep(self.config.poll_ms / 1000)
         except TimeoutError as exc:

@@ -73,6 +73,12 @@ def main() -> None:
         source.add_argument("--config", type=Path)
         source.add_argument("--preset")
         if name == "serve":
+            startup = cmd.add_mutually_exclusive_group()
+            startup.add_argument("--autostart", action="store_true", help="启动后自动巡航")
+            startup.add_argument(
+                "--standby", dest="autostart", action="store_false", help="启动后待命，等待指令"
+            )
+            cmd.set_defaults(autostart=None)
             cmd.add_argument("--db", type=Path)
             cmd.add_argument("--open", action="store_true", help="服务就绪后打开 Web 控制台")
             cmd.add_argument("--port", type=int, help="本机管理端口")
@@ -89,7 +95,9 @@ def main() -> None:
     if count is not None and count < 1:
         parser.error("--count must be positive")
     try:
-        data = load_config(args.config, args.preset).model_dump()
+        data = load_config(
+            args.config, args.preset, autostart=getattr(args, "autostart", None)
+        ).model_dump()
         if getattr(args, "slot", None):
             data["slot_id"] = args.slot
         if getattr(args, "policy", None):

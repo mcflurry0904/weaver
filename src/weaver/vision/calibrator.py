@@ -1,5 +1,5 @@
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import permutations
 
 import cv2
@@ -55,9 +55,18 @@ def screen_passes(image: Image) -> Iterator[list[Matrix]]:
     yield _outlines(np.asarray(bright, np.uint8))
     closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     yield _outlines(np.asarray(closed, np.uint8))
+    # 彩色/深色魔法布屏幕兜底：按亮度或饱和度分割屏幕发光区。
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    lit = np.where((gray >= 110) | ((hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 75)), 255, 0).astype(
+        np.uint8
+    )
+    yield _outlines(lit, min_fill=0.85)
+    opened_lit = cv2.morphologyEx(lit, cv2.MORPH_OPEN, kernel)
+    yield _outlines(np.asarray(opened_lit, np.uint8), min_fill=0.85)
 
 
-def _outlines(mask: Image) -> list[Matrix]:
+def _outlines(mask: Image, *, min_fill: float = 0.9) -> list[Matrix]:
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     min_area = max(600.0, mask.size * 0.003)
     result = []
@@ -86,7 +95,7 @@ def _outlines(mask: Image) -> list[Matrix]:
             continue
         interior = np.zeros((h, w), np.uint8)
         cv2.drawContours(interior, [c], -1, 255, -1, offset=(-x, -y))
-        if cv2.mean(mask[y : y + h, x : x + w], mask=interior)[0] < 0.9 * 255:
+        if cv2.mean(mask[y : y + h, x : x + w], mask=interior)[0] < min_fill * 255:
             continue
         if abs(cv2.contourArea(quad.astype(np.float32)) / area - 1) < 0.055:
             result.append(quad)
@@ -407,10 +416,12 @@ class DriftCalibrator:
         )
         return DriftResult(calibration, shift, delta, drift)
 
-    def measure(self, frame: CameraFrame, slot: Slot) -> DriftResult:
+    def measure(
+        self, frame: CameraFrame, slot: Slot, *, passes: Iterable[list[Matrix]] | None = None
+    ) -> DriftResult:
         if self.img_to_mm is None or frame.z_down or self.watcher.occluded(frame, slot):
             raise UnsafeCalibration("unmapped or occluded screen")
-        for quads in screen_passes(frame.image):
+        for quads in screen_passes(frame.image) if passes is None else passes:
             candidates = self._candidates(frame, slot, quads)
             if len(candidates) == 1:
                 return candidates[0]

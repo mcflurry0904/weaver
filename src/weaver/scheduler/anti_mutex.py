@@ -68,7 +68,9 @@ class AntiMutexScheduler:
         idle = sorted(
             k
             for k, s in self.slots.items()
-            if s.data.state == SlotState.IDLE and (not excluded or k not in excluded)
+            if s.data.state == SlotState.IDLE
+            and s.data.patrol_enabled
+            and (not excluded or k not in excluded)
         )
         self.random.shuffle(idle)
         # 未服务槽位优先首轮覆盖，久未服务槽位防饿死，其余保持随机顺序。
@@ -109,7 +111,7 @@ class AntiMutexScheduler:
             self.remaining = self.random.randint(self.cfg.burst_min, self.cfg.burst_max)
         return Work(self.current)
 
-    def finish(self, key: str, now: int, success: bool) -> None:
+    def finish(self, key: str, now: int, success: bool, *, refill: bool = True) -> None:
         self.turn += 1
         self.turns[key] = self.turn
         if key == self.current:
@@ -119,7 +121,8 @@ class AntiMutexScheduler:
             if self.current == key:
                 self.current = None
                 self.remaining = 0
-        self.refill(now)
+        if refill:
+            self.refill(now)
 
     def intra_burst_ms(self, key: str) -> float:
         if (

@@ -15,7 +15,7 @@ async def timeline(
       WHERE rack_id=? AND ((slot_id=? AND event IN
       ('dispatch','completed','failed','awaiting_approval','drift','CALIBRATION_DRIFT',
       'pause','resume','thermal.throttle','thermal.recovered','patched','ORIENTATION_ANOMALY','snapshot','intent'))
-      OR (slot_id IS NULL AND event IN ('hardware.alarm','estop','CIRCUIT_OPEN','breaker.closed','pause','resume','eval.handoff')))
+      OR (slot_id IS NULL AND event IN ('hardware.alarm','estop','CIRCUIT_OPEN','breaker.closed','pause','resume')))
       GROUP BY trace_id ORDER BY last_id DESC LIMIT ?
     )
     SELECT e.trace_id,e.ts_ms,e.event,e.payload FROM recent r JOIN events e
@@ -28,14 +28,20 @@ async def timeline(
         grouped[row[0]].append(row)
     items = []
     for trace, events in grouped.items():
-        files = {}
+        files: dict[str, str] = {}
         data = {}
         status = events[0][2]
         for _, _ts, name, body in events:
             p = json.loads(body)
             data[name] = p
             if name == "snapshot":
-                files[p.get("stage", "overlay")] = f"/api/v1/traces/{trace}/artifacts/{p['file']}"
+                stage = p.get("stage", "overlay")
+                if stage == "before":
+                    # 同一 trace 重新观察时，禁止沿用上次尝试的预览或后图。
+                    for key in ("preview", "overlay", "after"):
+                        files.pop(key, None)
+                if not p["file"].endswith("-verification.png"):
+                    files[stage] = f"/api/v1/traces/{trace}/artifacts/{p['file']}"
             if name in {
                 "completed",
                 "drift",
@@ -52,6 +58,12 @@ async def timeline(
         )
         action = dispatch.get("phase") or action
         label = dispatch.get("label") or {
+            "pause": "暂停",
+            "resume": "恢复",
+            "thermal.throttle": "过热保护",
+            "thermal.recovered": "温度恢复",
+            "CIRCUIT_OPEN": "熔断锁定",
+            "breaker.closed": "解除熔断",
             "tap": "点击靶心",
             "swipe": "上滑浏览",
             "recalibrate": "视觉重标定",
@@ -71,9 +83,11 @@ async def timeline(
                 status=status,
                 duration_ms=max(0, events[-1][1] - events[0][1]),
                 ts_ms=events[0][1],
-                overlay_url=files.get("verification")
-                or files.get("preview")
-                or next(reversed(files.values()), None),
+                overlay_url=files.get("preview")
+                or files.get("overlay")
+                or files.get("before")
+                or files.get("observe"),
+                raw_url=files.get("before") or files.get("observe") or files.get("after"),
                 before_url=files.get("before"),
                 after_url=files.get("after"),
                 error=data[status].get("reason")

@@ -7,7 +7,9 @@ import {
   type Slot,
   type Frame,
   type Power,
-  type Eco,
+  type Cloth,
+  type Provider,
+  type Sentry,
 } from "./types";
 
 export async function request<T>(
@@ -20,14 +22,19 @@ export async function request<T>(
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await response.json();
+  let data: { detail?: unknown } | undefined;
+  try {
+    data = await response.json();
+  } catch {
+    data = undefined;
+  }
   if (!response.ok)
     throw new Error(
-      typeof data.detail === "string"
+      typeof data?.detail === "string"
         ? data.detail
-        : "请求未通过校验，请核对输入",
+        : `请求失败（HTTP ${response.status}）`,
     );
-  return data;
+  return data as T;
 }
 
 export function useCommand() {
@@ -59,20 +66,59 @@ export const events = [
   "hitl.resolved",
   "trace.step",
   "alarm.triggered",
-  "eval.handoff",
+  "cloth.catalog.updated",
+  "sentry.updated",
 ];
+function useCatalog(version: number) {
+  const [catalog, update] = useState<{
+    providers: Provider[];
+    cloths: Cloth[];
+  }>({ providers: [], cloths: [] });
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    let closed = false;
+    let timer: number;
+    const load = async () => {
+      try {
+        const [providers, cloths] = await Promise.all([
+          request<Provider[]>("/cloths/providers"),
+          request<Cloth[]>("/cloths/catalog"),
+        ]);
+        if (closed) return;
+        update({ providers, cloths });
+        fail(false);
+      } catch {
+        if (closed) return;
+        update({ providers: [], cloths: [] });
+        fail(true);
+        timer = window.setTimeout(load, 5000);
+      }
+    };
+    load();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
+  }, [version]);
+  return { ...catalog, catalogFailed: failed };
+}
+
 export function useCockpit(rackId: string, current: string) {
   const selected = useRef(current);
   selected.current = current;
   const [state, set] = useState<Snapshot>();
   const [live, online] = useState(false);
-  const [frames, film] = useState<Frame[]>([]);
+  const [timeline, film] = useState<{ path: string; frames: Frame[] }>();
   const [history, plot] = useState<Power[]>([]);
-  const [eco, services] = useState<Eco>({});
+  const [version, sync] = useState(0);
+  const catalog = useCatalog(version);
+  const [sentry, observe] = useState<Sentry>();
   const [epoch, refresh] = useState(0);
   const { message } = App.useApp();
   useEffect(() => {
     if (!rackId) return;
+    set(undefined);
+    observe(undefined);
     const sse = new EventSource(
       "/api/v1/events/stream?rack_id=" + encodeURIComponent(rackId),
     );
@@ -82,7 +128,17 @@ export function useCockpit(rackId: string, current: string) {
       if (type === "snapshot") {
         online(true);
         set(p);
+        observe(p.sentry);
+        sync((i) => i + 1);
         refresh((i) => i + 1);
+        return;
+      }
+      if (type === "sentry.updated") {
+        observe(p);
+        return;
+      }
+      if (type === "cloth.catalog.updated") {
+        sync((i) => i + 1);
         return;
       }
       if (type === "alarm.triggered") message.error(p.reason || "网关告警");
@@ -146,7 +202,7 @@ export function useCockpit(rackId: string, current: string) {
     let ignore = false;
     request<Frame[]>(path + "/timeline")
       .then((data) => {
-        if (!ignore) film(data);
+        if (!ignore) film({ path, frames: data });
       })
       .catch(() => message.warning("时间轴加载失败"));
     return () => {
@@ -155,7 +211,6 @@ export function useCockpit(rackId: string, current: string) {
   }, [epoch, path, current, live, message]);
   useEffect(() => {
     let ignore = false;
-    film([]);
     plot([]);
     if (current && live)
       request<Power[]>(path + "/telemetry-history")
@@ -167,14 +222,27 @@ export function useCockpit(rackId: string, current: string) {
       ignore = true;
     };
   }, [current, path, live]);
+  // 断帧后主动核对在线态。更新事件优先，避免旧响应覆盖新帧。
   useEffect(() => {
-    const probe = () =>
-      request<Eco>("/ecosystem/status")
-        .then(services)
-        .catch(() => services({}));
-    probe();
-    const timer = window.setInterval(probe, 30000);
-    return () => clearInterval(timer);
-  }, []);
-  return { state, live, frames, history, eco, path, refresh };
+    if (!rackId || !live) return;
+    let closed = false;
+    const timer = window.setTimeout(
+      () => {
+        request<Sentry>("/racks/" + rackId + "/sentry/state")
+          .then((data) => {
+            if (!closed) observe(data);
+          })
+          .catch(() => {
+            if (!closed) observe(undefined);
+          });
+      },
+      sentry ? 4000 : 0,
+    );
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
+  }, [sentry, rackId, live]);
+  const frames = timeline?.path === path ? timeline.frames : [];
+  return { state, live, frames, history, ...catalog, sentry, path };
 }

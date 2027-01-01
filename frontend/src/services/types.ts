@@ -4,6 +4,13 @@ export const modes: { value: Mode; label: string }[] = [
   { value: "hitl_assisted", label: "HITL 半托管" },
   { value: "autonomous", label: "全托管" },
 ];
+export type PowerMode = "auto" | "force_on" | "force_off";
+export const powerModeLabel = (mode?: PowerMode) =>
+  ({
+    auto: "自动",
+    force_on: "手动强制充",
+    force_off: "手动禁充",
+  })[mode ?? "auto"] || "自动";
 export interface Power {
   battery_pct: number | null;
   temp_c: number | null;
@@ -14,6 +21,9 @@ export interface Slot extends Power {
   slot_id: string;
   display_label: string;
   state: string;
+  power_mode?: PowerMode;
+  max_concurrent_charging?: number;
+  charging_count?: number;
   target_kind: string;
   cartridge_id: string;
   paused: boolean;
@@ -24,6 +34,12 @@ export interface Slot extends Power {
   failures: number;
   calibration_failures: number;
   default_execution_mode: Mode;
+  control_mode: "patrol" | "macro";
+  cloth_provider_id?: string | null;
+  cloth_route?: string | null;
+  cloth_seed?: number | null;
+  cloth_params: Record<string, string>;
+  carrier_changed_ms?: number | null;
 }
 export interface Gantry {
   x?: number;
@@ -35,13 +51,20 @@ export interface Rack {
   gateway_url: string;
   connected: boolean;
   paused: boolean;
+  auto_cruise_enabled: boolean;
+  standby: boolean;
   breaker: string;
   ready: boolean;
-  eval_owner?: string;
-  draining: boolean;
   gantry: Gantry;
-  running_slot?: string;
+  running: string | null;
+  running_slot: string | null;
   active: string[];
+  charging_limit?: number;
+  max_concurrent_charging?: number;
+  charging_count?: number;
+  power_supported?: boolean | null;
+  temp_high_c?: number;
+  manual_charge_cutoff_pct?: number;
   jobs?: Run[];
   stopping: boolean;
 }
@@ -56,7 +79,6 @@ export interface Step {
     end_px?: number[];
   };
   overlay_url?: string;
-  mock: boolean;
   error?: string;
 }
 export interface Run {
@@ -82,6 +104,7 @@ export interface Frame {
   ts_ms: number;
   overlay_url?: string;
   before_url?: string;
+  raw_url?: string;
   after_url?: string;
   error?: string;
   verification?: { signal: string; hit: boolean };
@@ -94,20 +117,69 @@ export interface Goal {
 export interface Template {
   skill: string;
   label: string;
-  parameters: {
-    properties: Record<
-      string,
-      {
-        title: string;
-        default?: number | boolean;
-        type: string;
-        maximum?: number;
-        minimum?: number;
-        maxLength?: number;
-      }
-    >;
-    required?: string[];
-  };
+  parameters: Schema;
+  unavailable_reason?: string;
+}
+export interface Schema {
+  properties?: Record<
+    string,
+    {
+      title?: string;
+      default?: number | boolean | string;
+      type?: string;
+      enum?: string[];
+      maximum?: number;
+      minimum?: number;
+      maxLength?: number;
+    }
+  >;
+  required?: string[];
+}
+export interface Cloth {
+  provider_id: string;
+  provider_name: string;
+  slot_bindings: string[];
+  cloth_id: string;
+  label: string;
+  description?: string;
+  routes: string[];
+  default_route: string;
+  params_schema: Schema;
+  skills: Template[];
+  internal?: boolean;
+}
+export interface Provider {
+  provider_id: string;
+  name: string;
+  base_url: string;
+  slot_bindings: string[];
+  online: boolean;
+  ttl_sec: number;
+  cloths: Pick<Cloth, "cloth_id" | "label" | "internal">[];
+}
+export type Point = [number, number];
+export interface Projection {
+  slot_id: string;
+  quad_px: Point[];
+  occluded: boolean;
+  diff_score: number | null;
+  changed: boolean;
+  delta_mm: number | null;
+  yaw_deg: number | null;
+  drift: boolean;
+  state: string;
+}
+export interface Sentry {
+  online: boolean;
+  frame_id: number | null;
+  ts_ms: number | null;
+  width: number;
+  height: number;
+  fps: number;
+  gantry_mm: Point | null;
+  gantry_px: Point | null;
+  beam: { quad_px: Point[]; quad_mm: Point[] } | null;
+  slots: Projection[];
 }
 export interface Segment {
   slot_id: string;
@@ -116,11 +188,11 @@ export interface Segment {
   end_ms: number;
   macro_run_id?: string;
 }
-export type Eco = Record<string, { online: boolean; url: string }>;
 export interface Snapshot {
   rack: Rack;
   slots: Slot[];
   macros: Run[];
+  sentry?: Sentry;
 }
 export const explicit = (m: Run) => m.source === "macro_manual";
 export const pending = (m?: Run) => m?.status === "AWAITING_APPROVAL";
@@ -133,13 +205,11 @@ export const cartridge = (s: Slot) =>
   ({
     target_grid: "靶心网格",
     feed_scroll: "信息流",
-    qq: "QQ",
-    keyboard_dojo: "键盘训练",
   })[s.cartridge_id] || s.cartridge_id;
-export const status = (s: Slot) =>
+export const status = (s: Slot, standby = false) =>
   ({
     ACTIVE_SESSION: "会话中",
-    IDLE: "空闲",
+    IDLE: standby ? "待命" : "空闲",
     PAUSED: "已暂停",
     COOLDOWN: "冷却中",
     FAULTED: "故障",

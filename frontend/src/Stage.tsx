@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Button, Empty, Segmented, Tooltip, Tag, Progress } from "antd";
+import { App, Button, Empty, Segmented, Tooltip, Tag, Progress } from "antd";
 import {
   AimOutlined,
   CheckOutlined,
@@ -20,16 +20,18 @@ import {
   clock,
   kind,
   label,
-  modes,
   pending,
+  powerModeLabel,
   status,
   type Frame,
-  type Mode,
+  type PowerMode,
+  type Rack,
+  type Sentry,
   type Power,
   type Run,
   type Slot,
 } from "./services/types";
-import { useCommand } from "./services/sse";
+import { request, useCommand } from "./services/sse";
 import { useRef } from "react";
 
 function Trend({
@@ -80,10 +82,12 @@ function Trend({
 function Timeline({
   frames,
   selected,
+  active,
   onChoose,
 }: {
   frames: Frame[];
   selected?: string;
+  active?: string;
   onChoose: (f?: Frame) => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
@@ -118,15 +122,12 @@ function Timeline({
         />
       </div>
       <div className="film" ref={track}>
-        {frames.map((f, i) => {
-          const image = f.overlay_url || f.before_url;
+        {frames.map((f) => {
+          const image = f.overlay_url || f.before_url || f.raw_url;
           return (
             <button
               key={f.trace_id}
-              className={
-                "node " +
-                ((selected ? selected === f.trace_id : !i) ? "chosen" : "")
-              }
+              className={"node " + (active === f.trace_id ? "chosen" : "")}
               onClick={() => onChoose(f)}
               title={f.error || f.label}
             >
@@ -165,6 +166,7 @@ function Timeline({
 
 type Props = {
   s: Slot;
+  rack: Rack;
   path: string;
   frames: Frame[];
   history: Power[];
@@ -172,11 +174,14 @@ type Props = {
   disabled: boolean;
   running: boolean;
   ready: boolean;
-  mode: Mode;
-  setMode: (m: Mode) => void;
+  autoCruise: boolean;
+  standby: boolean;
+  work?: Run;
+  sentry?: Sentry;
 };
 export function Stage({
   s,
+  rack,
   path,
   frames,
   history,
@@ -184,12 +189,47 @@ export function Stage({
   disabled,
   running,
   ready,
-  mode,
-  setMode,
+  autoCruise,
+  standby,
+  work,
+  sentry,
 }: Props) {
   const [selected, choose] = useState<Frame>();
-  const [view, show] = useState("叠图");
+  const [preferredView, show] = useState<string>();
+  const [loaded, markLoaded] = useState<string>();
+  const [failure, markFailure] = useState<string>();
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [powerError, setPowerError] = useState("");
   const send = useCommand();
+  const { message } = App.useApp();
+  const powerMode: PowerMode = s.power_mode ?? "auto";
+  const maxCharging =
+    rack.max_concurrent_charging ??
+    rack.charging_limit ??
+    s.max_concurrent_charging;
+  const chargingCount = rack.charging_count ?? s.charging_count ?? 0;
+  const thermalLocked =
+    s.hot ||
+    s.state === "THERMAL_THROTTLE" ||
+    (s.temp_c != null && rack.temp_high_c != null && s.temp_c >= rack.temp_high_c);
+  useEffect(() => {
+    setPowerError("");
+  }, [s.slot_id, s.power_mode]);
+  const switchPower = async (nextMode: PowerMode) => {
+    if (disabled || powerBusy || nextMode === powerMode) return;
+    setPowerBusy(true);
+    setPowerError("");
+    try {
+      await request<Slot>(path + "/power", { mode: nextMode }, "PATCH");
+      message.success(`电源模式已切换为${powerModeLabel(nextMode)}`);
+    } catch (e) {
+      const msg = (e as Error).message || "电源控制请求失败，请稍后重试";
+      setPowerError(msg);
+      message.error(msg);
+    } finally {
+      setPowerBusy(false);
+    }
+  };
   const review = pending(run),
     step = run?.step;
   useEffect(() => {
@@ -198,23 +238,50 @@ export function Stage({
       show("叠图");
     }
   }, [review, step?.trace_id]);
+  // 历史分镜始终可回看。实时模式下禁止沿用上一块布匹的手眼帧。
+  const changed = s.carrier_changed_ms ?? 0;
+  const recent = frames.filter((f) => f.ts_ms >= changed);
+  const view =
+    preferredView ||
+    ((changed || !autoCruise) && !review && !recent.some((f) => f.overlay_url)
+      ? "哨兵视角"
+      : "叠图");
+  const compare = view === "前后对比";
+  const overhead = view === "哨兵视角";
+  const waiting = review && !selected && !compare && !overhead;
   const current =
-    selected || frames.find((f) => f.overlay_url || f.before_url) || frames[0];
-  const waiting = review && !selected;
+    selected ||
+    recent.find((f) => {
+      if (compare) return f.before_url && f.after_url;
+      if (waiting) return f.trace_id === step?.trace_id;
+      if (view === "原图") return f.raw_url || f.before_url;
+      return f.overlay_url;
+    });
   const before = current?.before_url,
     after = current?.after_url;
-  const overlay = waiting ? step?.overlay_url : current?.overlay_url;
-  const image = view === "原图" ? before || after : overlay || after || before;
-  const change = (value: Mode) => {
-    if (run)
-      send(
-        "/macros/" + run.run_id + "/mode",
-        { execution_mode: value },
-        "PATCH",
-        "执行模式已更新，待审步骤仍需确认",
-      );
-    else setMode(value);
-  };
+  const canCompare = compare && before && after;
+  const projection = sentry?.slots.find((p) => p.slot_id === s.slot_id);
+  const image = overhead
+    ? sentry?.online &&
+      sentry.frame_id != null &&
+      (sentry.ts_ms ?? 0) >= changed &&
+      projection?.quad_px.length
+      ? "/api/v1" + path + "/sentry-crop.jpg?frame_id=" + sentry.frame_id
+      : undefined
+    : view === "原图"
+      ? current?.raw_url || before
+      : waiting
+        ? step?.overlay_url
+        : current?.overlay_url;
+  const missing = compare
+    ? selected
+      ? "此节点没有完整的动作前后帧，请选择已执行的动作"
+      : "还没有完整的动作前后帧"
+    : overhead
+      ? "等待哨兵取景或标定"
+      : step?.error || (selected ? "此节点没有对应画面" : "等待相机取景");
+  const reading = frames.find((f) => f.survey)?.survey;
+  const verified = recent.find((f) => f.verification)?.verification;
   const decision = (action: string) =>
     send("/macros/" + run?.run_id + "/" + action, { trace_id: step?.trace_id });
   const coords = step?.intent?.pixel_xy || step?.intent?.start_px;
@@ -231,7 +298,7 @@ export function Stage({
             bordered={false}
             color={s.hot || s.faulted ? "red" : s.paused ? "default" : "green"}
           >
-            {status(s)}
+            {review ? "待审" : running ? "执行中" : status(s, standby)}
           </Tag>
           <span className="grow" />
           <Button
@@ -250,9 +317,12 @@ export function Stage({
               <span className="grow" />
               <Segmented
                 size="small"
-                options={["叠图", "原图", "前后对比"]}
+                options={["叠图", "原图", "前后对比", "哨兵视角"]}
                 value={view}
-                onChange={show}
+                onChange={(v) => {
+                  show(v);
+                  if (v === "哨兵视角") choose(undefined);
+                }}
               />
             </div>
             <div className={"canvas " + (waiting ? "review" : "")}>
@@ -262,55 +332,72 @@ export function Stage({
                     "dot " + (waiting ? "wait" : selected ? "neutral" : "ok")
                   }
                 />
-                {waiting
-                  ? "待审预览"
-                  : selected
-                    ? "回看"
-                    : running
-                      ? "取景中"
-                      : "最近一帧"}
+                {overhead
+                  ? projection?.occluded
+                    ? "哨兵 · 有遮挡"
+                    : "高空哨兵"
+                  : waiting
+                    ? "待审预览"
+                    : selected
+                      ? "回看"
+                      : compare
+                        ? "最近完整动作"
+                        : running
+                          ? "取景中"
+                          : "最近一帧"}
               </span>
-              {waiting && step?.mock ? (
-                <div className="sim">
-                  <AimOutlined />
-                  <h3>{step.description}</h3>模拟流程，不发送真实请求
-                </div>
-              ) : view === "前后对比" ? (
+              {canCompare ? (
                 <div className="pair">
                   {[before, after].map((src, i) => (
                     <div key={i}>
-                      {src ? (
-                        <img alt={i ? "操作后" : "操作前"} src={src} />
-                      ) : (
-                        <span>等待画面</span>
-                      )}
+                      <img alt={i ? "操作后" : "操作前"} src={src} />
                       <small>{i ? "操作后" : "操作前"}</small>
                     </div>
                   ))}
                 </div>
-              ) : image ? (
+              ) : !compare && image && failure !== image ? (
                 <img
                   className="photo"
-                  alt={waiting ? "拟执行目标" : "机位画面"}
+                  alt={
+                    overhead
+                      ? "单机位哨兵俯视"
+                      : waiting
+                        ? "拟执行目标"
+                        : "机位画面"
+                  }
                   src={image}
+                  onLoad={() => markLoaded(image)}
+                  onError={() => markFailure(image)}
                 />
               ) : (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={step?.error || "等待相机取景"}
+                  description={
+                    !compare && image && failure === image
+                      ? "图像读取失败，请重新取景"
+                      : missing
+                  }
                 />
               )}
               <small className="frameTime">
-                {current && clock(current.ts_ms)}
+                {overhead
+                  ? sentry?.ts_ms && clock(sentry.ts_ms)
+                  : current && clock(current.ts_ms)}
               </small>
             </div>
             <div className="row imageNote">
               <AimOutlined />
               <span className="ellipsis">
-                {waiting ? step?.description : current?.label || "暂无视觉动作"}
+                {overhead
+                  ? "台面透视裁切"
+                  : waiting
+                    ? step?.description
+                    : current?.label || "暂无视觉动作"}
               </span>
               <span className="grow" />
-              {coords && waiting ? (
+              {overhead ? (
+                <small>#{sentry?.frame_id ?? "—"}</small>
+              ) : coords && waiting ? (
                 <b>{coords.map(Math.round).join(", ")} px</b>
               ) : (
                 <small>{current?.duration_ms ?? "—"} ms</small>
@@ -319,21 +406,13 @@ export function Stage({
           </div>
           <div className="metrics">
             <div className="row">
-              <strong>执行模式</strong>
-              <span className="grow" />
-              <small>{run ? "当前宏" : "新宏"}</small>
-            </div>
-            <Segmented
-              block
-              value={run?.execution_mode || mode}
-              disabled={disabled}
-              size="small"
-              options={modes}
-              onChange={change}
-            />
-            <div className="sectionRule" />
-            <div className="row">
-              <strong>{run?.label || "调度器巡航"}</strong>
+              <strong>
+                {run?.label ||
+                  work?.label ||
+                  (autoCruise && s.control_mode === "patrol"
+                    ? "自动巡航"
+                    : "机位任务")}
+              </strong>
               <span className="grow" />
               <span className={review ? "amber" : "blue"}>
                 {review
@@ -346,7 +425,9 @@ export function Stage({
                       }[run.status]
                     : running
                       ? "执行中"
-                      : "待命"}
+                      : ready
+                        ? status(s, standby)
+                        : "未就绪"}
               </span>
             </div>
             {run ? (
@@ -379,7 +460,7 @@ export function Stage({
             {review && (
               <div className="approval" role="region" aria-label="单步审批">
                 <b>{step?.error || "请核对拟执行目标"}</b>
-                {selected ? (
+                {!waiting || view !== "叠图" ? (
                   <Button
                     block
                     onClick={() => {
@@ -394,7 +475,14 @@ export function Stage({
                     <Button
                       type="primary"
                       disabled={
-                        !ready || disabled || !step?.intent || s.paused || s.hot
+                        !ready ||
+                        disabled ||
+                        !step?.intent ||
+                        !image ||
+                        image !== loaded ||
+                        image === failure ||
+                        s.paused ||
+                        s.hot
                       }
                       icon={<CheckOutlined />}
                       onClick={() => decision("approve")}
@@ -430,6 +518,31 @@ export function Stage({
                 <small>{selected.trace_id}</small>
               </div>
             )}
+            <dl className="readings">
+              <dt>最近验收</dt>
+              <dd
+                className={verified?.hit ? "ok" : verified ? "bad" : undefined}
+              >
+                {verified ? (verified.hit ? "通过" : "未通过") : "—"}
+              </dd>
+              <dt>中心偏移</dt>
+              <dd>
+                {(projection?.delta_mm ?? reading?.delta_mm)?.toFixed(2) ?? "—"}{" "}
+                mm
+              </dd>
+              <dt>角度偏差</dt>
+              <dd>
+                {(projection?.yaw_deg ?? reading?.yaw_deg)?.toFixed(2) ?? "—"}°
+              </dd>
+              <dt>横梁遮挡</dt>
+              <dd className={projection?.occluded ? "amber" : undefined}>
+                {sentry?.online && projection
+                  ? projection.occluded
+                    ? "有遮挡"
+                    : "无遮挡"
+                  : "—"}
+              </dd>
+            </dl>
             <div className="vitals">
               <div className="vital">
                 <span>
@@ -452,13 +565,98 @@ export function Stage({
                 <Trend data={history} metric="temp_c" />
               </div>
             </div>
+            <div className="powerPanel">
+              <div className="row">
+                <ThunderboltOutlined className="blue" />
+                <strong>电源托管</strong>
+                <span className="grow" />
+                <Tag
+                  bordered={false}
+                  data-testid="power-mode-badge"
+                  color={
+                    powerMode === "force_on"
+                      ? "green"
+                      : powerMode === "force_off"
+                        ? "orange"
+                        : "blue"
+                  }
+                >
+                  {powerModeLabel(powerMode)}
+                </Tag>
+              </div>
+              <div className="row powerMeta">
+                <span>
+                  <i className={"dot " + (s.charging ? "ok" : "neutral")} />{" "}
+                  {s.charging ? "充电中" : "未充电"}
+                </span>
+                <span className="grow" />
+                {maxCharging != null && (
+                  <span>
+                    并发 {chargingCount}/{maxCharging}
+                  </span>
+                )}
+              </div>
+              <div
+                className="powerSwitch"
+                role="group"
+                aria-label="电源控制模式"
+              >
+                <button
+                  type="button"
+                  data-testid="power-mode-auto"
+                  aria-pressed={powerMode === "auto"}
+                  disabled={disabled || powerBusy}
+                  onClick={() => void switchPower("auto")}
+                >
+                  自动
+                </button>
+                <Tooltip
+                  title={
+                    thermalLocked ? "当前处于高温降载状态，禁止强制充电" : undefined
+                  }
+                >
+                  <span className="powerTipWrap">
+                    <button
+                      type="button"
+                      data-testid="power-mode-force_on"
+                      aria-pressed={powerMode === "force_on"}
+                      disabled={disabled || powerBusy || thermalLocked}
+                      onClick={() => void switchPower("force_on")}
+                    >
+                      强制充电
+                    </button>
+                  </span>
+                </Tooltip>
+                <button
+                  type="button"
+                  data-testid="power-mode-force_off"
+                  aria-pressed={powerMode === "force_off"}
+                  disabled={disabled || powerBusy}
+                  onClick={() => void switchPower("force_off")}
+                >
+                  停止充电
+                </button>
+              </div>
+              {rack.power_supported === false && (
+                <small className="powerNote">当前网关硬件不支持可控电源</small>
+              )}
+              {powerError && (
+                <div className="powerError" role="alert">
+                  {powerError}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </section>
       <Timeline
         frames={frames}
         selected={selected?.trace_id}
-        onChoose={choose}
+        active={overhead ? undefined : current?.trace_id}
+        onChoose={(f) => {
+          choose(f);
+          if (overhead || (!f && review)) show("叠图");
+        }}
       />
     </main>
   );

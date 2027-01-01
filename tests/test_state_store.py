@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from weaver.config import WeaverConfig, load_config
-from weaver.models import SlotSnapshot
+from weaver.config import PowerConfig, WeaverConfig, load_config
+from weaver.models import PowerControlMode, SlotSnapshot
 from weaver.storage.store import StateStore
 
 
@@ -87,3 +87,52 @@ async def test_store_close_before_open(tmp_path):
     store = StateStore(tmp_path / "never_opened.db")
     assert not await store.healthy()
     await store.close()
+
+
+async def test_power_mode_persistence_and_legacy_migration(tmp_path):
+    import json
+    import sqlite3
+
+    db_path = tmp_path / "legacy_power.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE slots(rack TEXT, slot TEXT, data TEXT NOT NULL, PRIMARY KEY(rack,slot))")
+    conn.execute(
+        "INSERT INTO slots VALUES(?,?,?)",
+        ("r1", "s1", json.dumps({"slot_id": "s1", "battery_pct": 50})),
+    )
+    conn.execute(
+        "INSERT INTO slots VALUES(?,?,?)",
+        ("r1", "s2", json.dumps({"slot_id": "s2", "power_mode": "invalid_mode"})),
+    )
+    conn.commit()
+    conn.close()
+
+    store = StateStore(db_path)
+    await store.open()
+    try:
+        loaded = await store.slots("r1")
+        assert loaded["s1"].power_mode == PowerControlMode.AUTO
+        assert loaded["s2"].power_mode == PowerControlMode.AUTO
+        loaded["s1"].power_mode = PowerControlMode.FORCE_ON
+        loaded["s2"].power_mode = PowerControlMode.FORCE_OFF
+        await store.save_slot("r1", loaded["s1"])
+        await store.save_slot("r1", loaded["s2"])
+    finally:
+        await store.close()
+
+    await store.open()
+    try:
+        reloaded = await store.slots("r1")
+        assert reloaded["s1"].power_mode == PowerControlMode.FORCE_ON
+        assert reloaded["s2"].power_mode == PowerControlMode.FORCE_OFF
+    finally:
+        await store.close()
+
+
+def test_manual_charge_cutoff_config():
+    assert PowerConfig().manual_charge_cutoff_pct == 95.0
+    assert PowerConfig(manual_charge_cutoff_pct=90.0).manual_charge_cutoff_pct == 90.0
+    with pytest.raises(ValueError):
+        PowerConfig(manual_charge_cutoff_pct=0)
+    with pytest.raises(ValueError):
+        PowerConfig(manual_charge_cutoff_pct=101)

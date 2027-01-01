@@ -87,7 +87,9 @@ class GatewayClient:
             args = (code, error["trace_id"], error["message"])
             if response.status_code == 409 and code == "RACK_BUSY":
                 raise Busy(*args)
-            if code == "RACK_ALARMED" or (code == "HARDWARE_EXECUTION_ERROR" and path != "power"):
+            if code == "RACK_ALARMED" or (
+                code == "HARDWARE_EXECUTION_ERROR" and path.split("/")[0] != "power"
+            ):
                 self.trip(Alarm(*args))
                 self.check()
             raise GatewayError(*args)
@@ -115,6 +117,7 @@ class GatewayClient:
             return None
         if data.pop("slot_id") != key or data["charging"] != enabled:
             raise ValueError("charging acknowledgement mismatch")
+        self.power_supported = True
         data.pop("trace_id")
         return PowerReading.model_validate(data)
 

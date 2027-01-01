@@ -265,6 +265,7 @@ async def mixed(tmp_path):
             storage={"path": tmp_path / "test.db"},
             top_marker_px={KEYS[2]: (603, 81), KEYS[3]: (600, 95)},
             scheduler=dict(
+                autostart=True,
                 seed=42,
                 policies=dict.fromkeys(KEYS[1:4:2], "feed_scroll"),
                 switch_floor_ms=2,
