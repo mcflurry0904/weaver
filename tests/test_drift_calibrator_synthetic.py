@@ -244,3 +244,41 @@ def test_colorful_social_screen_with_clamp_reflection(slot):
     cv2.fillConvexPoly(hollow, poly(0.10, 0.10, 0.90, 0.90), (15, 15, 15))
     with pytest.raises(UnsafeCalibration):
         cal.measure(CameraFrame(hollow, 2, 2, (20, 380), False), slot)
+
+
+def test_blue_header_screen_with_dark_silver_bezel(slot):
+    truth = rotated(slot, dx=0.0, dy=0.0, yaw=0.0)
+    im = np.full((1200, 1200, 3), 38, np.uint8)
+    px = np.rint(truth * 3).astype(np.int32)
+    # Dark silver outer frame / clamp (gray=125) hugging the screen edges
+    cv2.fillConvexPoly(
+        im,
+        np.rint(
+            np.array(
+                [
+                    [truth[0, 0] - 4, truth[0, 1] - 6],
+                    [truth[1, 0] + 4, truth[1, 1] - 6],
+                    [truth[2, 0] + 4, truth[2, 1] + 6],
+                    [truth[3, 0] - 4, truth[3, 1] + 6],
+                ]
+            )
+            * 3
+        ).astype(np.int32),
+        (125, 125, 125),
+    )
+    cv2.fillConvexPoly(im, px, (249, 245, 241))
+
+    # Bright sky-blue QQ header (#0EA5E9 in BGR: (233, 165, 14)) covering top 11%
+    def poly(u0, v0, u1, v1):
+        pts = []
+        for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)):
+            top = truth[0] * (1 - u) + truth[1] * u
+            bot = truth[3] * (1 - u) + truth[2] * u
+            pts.append(top * (1 - v) + bot * v)
+        return np.rint(np.asarray(pts) * 3).astype(np.int32)
+
+    cv2.fillConvexPoly(im, poly(0.0, 0.0, 1.0, 0.11), (233, 165, 14))
+    cal = DriftCalibrator(config())
+    result = cal.measure(CameraFrame(im, 1, 1, (20, 380), False), slot)
+    assert abs(result.yaw_delta_deg) < 0.5
+    assert result.drifted is False

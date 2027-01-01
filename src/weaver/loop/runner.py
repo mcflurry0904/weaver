@@ -90,9 +90,14 @@ class SeeDecideActRunner:
                 await asyncio.sleep(self.cfg.backoff_ms * 2**attempt / 1000)
         raise AssertionError("invalid retry budget")
 
-    def _fresh(self, ts: int) -> None:
-        if not self.camera.fresh(ts):
-            raise StaleFrame(f"expired observation {ts}")
+    def _fresh(self, ts: int, *, max_age_ms: int | None = None) -> None:
+        if self.camera.fresh(ts):
+            return
+        if max_age_ms is not None:
+            limit = max(self.cfg.max_age_ms, max_age_ms)
+            if -50 <= now_ms() - ts <= limit:
+                return
+        raise StaleFrame(f"expired observation {ts}")
 
     def _action_options(self) -> Options | None:
         profile = self.cfg.scheduler.motion_profile
@@ -227,7 +232,11 @@ class SeeDecideActRunner:
             # 核对槽位期间审批策略可能收紧，发给网关之前按最新策略复核。
             self.review.check(intent.model_dump(mode="json"), self.review.risk)
         self.out.log("intent", intent=intent.model_dump(mode="json"))
-        self._fresh(before.timestamp_ms)
+        policy_ttl = getattr(self.policy, "intent_max_age_ms", None)
+        if policy_ttl is None:
+            self._fresh(before.timestamp_ms)
+        else:
+            self._fresh(before.timestamp_ms, max_age_ms=policy_ttl)
         result = await self.gw.action(trace, intent, options=self._action_options())
         final = result["execution"]["final_gantry_mm"]
         cal = slot.calibration_points

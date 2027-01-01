@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,14 +10,17 @@ import cv2
 import numpy as np
 import pytest
 
+from weaver.artifacts import Artifacts
 from weaver.brain.executor import BrainExecutor
 from weaver.brain.models import Mission, MissionSpec, ShadowDecisionItem
 from weaver.brain.observer import RackObserver
 from weaver.brain.shadow import ShadowBrain
+from weaver.clients.camera import now_ms
 from weaver.clients.llm import LLMResponse, LLMRouter
 from weaver.cloths.models import Cloth, ProviderRegistration, Skill
 from weaver.cloths.registry import ProviderRegistry
-from weaver.config import BrainConfig, LLMConfig
+from weaver.config import BrainConfig, LLMConfig, WeaverConfig
+from weaver.loop.runner import SeeDecideActRunner, StaleFrame
 from weaver.macros.engine import MacroEngine
 from weaver.macros.models import MacroGoal, MacroRun, MacroStep
 from weaver.macros.review import PendingReview, Review
@@ -27,7 +31,10 @@ from weaver.policies.magic_cloth import (
     DrawCanvasPolicy,
     VisionGuidedPolicy,
     WhackPolicy,
+    _viewport_bottom_empty,
+    _viewport_entirely_empty,
 )
+from weaver.runtime.orchestrator import MultiSlotOrchestrator
 from weaver.scheduler.fsm import SlotStateMachine
 from weaver.storage.store import StateStore
 from weaver.vision.geometry import rectangle
@@ -464,3 +471,308 @@ async def test_observer_and_autopilot_brain_play_magic_cloth(tmp_path: Path):
         assert enqueued.goal.params == {"strokes": 3}
     finally:
         await store.close()
+
+
+async def test_slow_vlm_does_not_expire_observation(tmp_path: Path):
+    slot = _make_slot()
+    cfg = WeaverConfig(max_age_ms=80, artifacts=tmp_path)
+
+    gw = SimpleNamespace(
+        slots=AsyncMock(return_value={"phone_01": slot}),
+        action=AsyncMock(return_value={"execution": {"final_gantry_mm": [56.0, 100.0]}}),
+    )
+    cam = SimpleNamespace(fresh=lambda ts: -50 <= now_ms() - ts <= cfg.max_age_ms)
+    obs = ScreenObservation(image=_blank_obs().image, timestamp_ms=now_ms(), target=None, cards=())
+
+    class _SlowVLMPolicy(VisionGuidedPolicy):
+        async def decide_async(self, observation: ScreenObservation, s: Slot) -> Tap:
+            await asyncio.sleep(0.18)
+            return Tap(phone_id=s.slot_id, pixel_xy=(500.0, 900.0))
+
+    vlm = _mock_vision_router({"action": "tap", "x_norm": 0.5, "y_norm": 0.5})
+    policy = _SlowVLMPolicy(llm=vlm, goal_text="慢速定位", cloth_id="playground", route="whack")
+    assert policy.intent_max_age_ms == 20_000
+    runner = SeeDecideActRunner(cfg, gw, cam, policy=policy)  # type: ignore[arg-type]
+    runner.out = Artifacts(tmp_path, "tr_" + "b" * 24)
+    landed = await runner.execute_intent(slot, obs, await policy.decide_async(obs, slot))
+    assert len(landed) == 2
+    assert gw.action.await_count == 1
+
+    # Sync / non-VLM policy still rejects expired frames strictly
+    plain_runner = SeeDecideActRunner(cfg, gw, cam)  # type: ignore[arg-type]
+    plain_runner.out = Artifacts(tmp_path, "tr_" + "c" * 24)
+    stale_obs = ScreenObservation(
+        image=_blank_obs().image, timestamp_ms=now_ms() - 500, target=None, cards=()
+    )
+    with pytest.raises(StaleFrame):
+        await plain_runner.execute_intent(
+            slot, stale_obs, Tap(phone_id="phone_01", pixel_xy=(500.0, 900.0))
+        )
+
+
+def test_draw_canvas_alternates_and_verifies_bottom_strip():
+    slot = _make_slot()
+    obs = _blank_obs()
+    d0 = DrawCanvasPolicy(step_index=0, seed=1).decide(obs, slot)
+    d1 = DrawCanvasPolicy(step_index=1, seed=1).decide(obs, slot)
+    # Even step swipes up (end_y < start_y); odd step swipes down (end_y > start_y)
+    assert d0.end_px[1] < d0.start_px[1]
+    assert d1.end_px[1] > d1.start_px[1]
+
+    # Small change in bottom status bar (e.g., taps: 15 -> 16 around y=0.96) passes verify
+    after = _blank_obs()
+    y = int(after.image.shape[0] * 0.96)
+    cv2.rectangle(after.image, (220, y - 6), (260, y + 6), (30, 30, 30), -1)
+    res = DrawCanvasPolicy().verify(obs, after)
+    assert res.hit is True and res.signal == "canvas_stroked"
+
+
+def test_card_swipe_diagonal_arc():
+    slot = _make_slot()
+    obs = _blank_obs()
+    sw_r = CardSwipePolicy(direction="right", step_index=0, seed=1).decide(obs, slot)
+    sw_l = CardSwipePolicy(direction="left", step_index=1, seed=1).decide(obs, slot)
+    assert isinstance(sw_r, Swipe) and isinstance(sw_l, Swipe)
+    # Strong horizontal swipe + alternating vertical component
+    assert sw_r.end_px[0] - sw_r.start_px[0] > 400
+    assert sw_r.end_px[1] < sw_r.start_px[1]
+    assert sw_l.start_px[0] - sw_l.end_px[0] > 400
+    assert sw_l.end_px[1] > sw_l.start_px[1]
+
+
+async def test_vision_guided_history_and_qq_mock_vs_adb():
+    slot = _make_slot()
+    obs = _colored_cards_obs()
+    vlm = _mock_vision_router({"action": "tap", "x_norm": 0.4, "y_norm": 0.4})
+    vg = VisionGuidedPolicy(
+        llm=vlm,
+        goal_text="发送消息",
+        cloth_id="qq",
+        route="messages",
+        cloth_backend="mock",
+        previous_actions=("step1:tap(360,260)", "step2:swipe"),
+        step_index=2,
+        action_hint="tap",
+    )
+    tap = await vg.decide_async(obs, slot)
+    assert isinstance(tap, Tap)
+    req_sent = vlm.complete.call_args.args[1]  # type: ignore[attr-defined]
+    content = req_sent.messages[1].content
+    user_text = " ".join(
+        p if isinstance(p, str) else getattr(p, "text", p.get("text", "") if isinstance(p, dict) else "")
+        for p in content
+    )
+    assert "step1:tap(360,260)" in user_text
+    assert "第3步" in user_text
+
+    # qq mock tap with zero pixel change returns mock_tap_acknowledged
+    ack = vg.verify(obs, obs)
+    assert ack.hit is True and ack.signal == "mock_tap_acknowledged"
+
+    # qq adb tap with zero pixel change MUST still fail verification
+    vg_adb = VisionGuidedPolicy(
+        llm=vlm,
+        goal_text="发送消息",
+        cloth_id="qq",
+        route="messages",
+        cloth_backend="adb",
+        action_hint="tap",
+    )
+    assert isinstance(await vg_adb.decide_async(obs, slot), Tap)
+    assert vg_adb.verify(obs, obs).hit is False
+
+    # qq mock cloth_explore (auto) alternates up/down swipes
+    s0 = VisionGuidedPolicy(
+        goal_text="探索", cloth_id="qq", cloth_backend="mock", step_index=0, action_hint="auto"
+    ).decide(obs, slot)
+    s1 = VisionGuidedPolicy(
+        goal_text="探索", cloth_id="qq", cloth_backend="mock", step_index=1, action_hint="auto"
+    ).decide(obs, slot)
+    assert isinstance(s0, Swipe) and s0.end_px[1] < s0.start_px[1]
+    assert isinstance(s1, Swipe) and s1.end_px[1] > s1.start_px[1]
+
+
+async def test_set_run_mode_autopilot_clears_stale_human_yield(tmp_path: Path):
+    cfg = WeaverConfig(
+        storage={"path": tmp_path / "m.db"},
+        artifacts=tmp_path,
+        llm=LLMConfig(
+            providers={"m": {"protocol": "mock"}},
+            models={"v": {"provider": "m", "model": "mock-v"}},
+            routing={"router": ["v"], "planner": ["v"], "vision": []},
+        ),
+    )
+    rt = MultiSlotOrchestrator(cfg)
+    rt.connected = True
+    rt.power_checked = True
+    rt.arb.freeze(False)
+    rt.brain.mark_human_activity("phone_01", "mount_cloth")
+    assert rt.brain.is_yielded("phone_01") is True
+    rt.set_run_mode("autopilot")
+    assert rt.brain.is_yielded("phone_01") is False
+    # Human activity AFTER entering autopilot still triggers yield
+    rt.brain.mark_human_activity("phone_01", "operator")
+    assert rt.brain.is_yielded("phone_01") is True
+    await rt.http.aclose()
+
+
+async def test_executor_qq_defaults_and_observer_extra_fields(tmp_path: Path):
+    store = StateStore(tmp_path / "qq.db")
+    await store.open()
+    try:
+        reg = ProviderRegistry(lambda *_: None)
+        skills = _official_skills()
+        reg.register(
+            ProviderRegistration(
+                provider_id="mc",
+                name="MC",
+                base_url="http://127.0.0.1:8795",
+                ttl_sec=60,
+                slot_bindings=[],
+                cloths=[
+                    Cloth(
+                        cloth_id="qq",
+                        label="QQ",
+                        routes=["messages", "chat"],
+                        default_route="messages",
+                        skills=[skills["send_message"], skills["like_latest_post"]],
+                    )
+                ],
+            )
+        )
+        engine = MacroEngine("rack_01", store, cloths=reg)
+        snap = SlotSnapshot(
+            slot_id="phone_02",
+            target_kind="magic_cloth",
+            cloth_provider_id="mc",
+            cloth_backend="mock",
+            cartridge_id="qq",
+            cloth_route="messages",
+            control_mode="macro",
+            failures=2,
+        )
+        fsm = SlotStateMachine(snap, 3)
+        rt = SimpleNamespace(
+            rack="rack_01",
+            run_mode="autopilot",
+            slots={"phone_02": fsm},
+            cloths=reg,
+            macros=engine,
+            connected=True,
+            ready=True,
+            standby=False,
+            auto_cruise_enabled=False,
+            current=None,
+            breaker=SimpleNamespace(state="CLOSED", paused=False),
+            gw=SimpleNamespace(stopped=SimpleNamespace(is_set=lambda: False)),
+            arb=SimpleNamespace(queue=[], changed=SimpleNamespace(set=lambda: None)),
+            charging_count=lambda: 0,
+            busy=lambda _sid: True,
+            broadcast=lambda: None,
+        )
+        executor = BrainExecutor(rt)  # type: ignore[arg-type]
+        # Busy slot is rejected by observer/executor
+        observer = RackObserver(rt)  # type: ignore[arg-type]
+        payload, _ = observer.snapshot_digest()
+        assert payload["run_mode"] == "autopilot"
+        row = payload["slots"][0]
+        assert row["busy"] is True
+        assert row["failures"] == 2
+        assert row["cloth_backend"] == "mock"
+        assert row["recent_macro"] is None
+
+        rt.busy = lambda _sid: False
+        ok1, _, _ = await executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_macro",
+                slot_id="phone_02",
+                action="发送私信",
+                reason="测试默认值",
+                params={"skill": "send_message", "params": {}},
+            ),
+            None,
+        )
+        ok2, _, _ = await executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_macro",
+                slot_id="phone_02",
+                action="点赞最新动态",
+                reason="测试默认值",
+                params={"skill": "like_latest_post", "params": {}},
+            ),
+            None,
+        )
+        assert ok1 and ok2
+        runs = list(engine.queue.values())
+        assert runs[0].goal.params == {"target": "林同学", "text": "状态正常，继续联调"}
+        assert runs[1].goal.params == {"target": "林同学"}
+        assert engine.last_run["phone_02"]["skill"] == "like_latest_post"
+    finally:
+        await store.close()
+
+
+async def test_empty_viewport_recovery_and_odd_step_direction_guard():
+    slot = _make_slot()
+    content_obs = _colored_cards_obs()
+    assert _viewport_bottom_empty(content_obs.image) is False
+    assert _viewport_entirely_empty(content_obs.image) is False
+
+    # Bottom half empty (scrolled to end of QQ list)
+    half_empty = _blank_obs(color=(241, 245, 249))
+    cv2.rectangle(half_empty.image, (0, 0), (360, 100), (233, 165, 14), -1)
+    cv2.rectangle(half_empty.image, (20, 160), (340, 320), (40, 180, 100), -1)
+    assert _viewport_bottom_empty(half_empty.image) is True
+    assert _viewport_entirely_empty(half_empty.image) is False
+
+    # Entire viewport empty (overscrolled past bottom)
+    full_empty = _blank_obs(color=(241, 245, 249))
+    cv2.rectangle(full_empty.image, (0, 0), (360, 100), (233, 165, 14), -1)
+    assert _viewport_bottom_empty(full_empty.image) is True
+    assert _viewport_entirely_empty(full_empty.image) is True
+
+    # CardSwipePolicy(direction="up") flips to pull-down when bottom is empty
+    sw_recover = CardSwipePolicy(direction="up", step_index=0, seed=1).decide(half_empty, slot)
+    assert isinstance(sw_recover, Swipe) and sw_recover.end_px[1] > sw_recover.start_px[1]
+
+    # VisionGuidedPolicy auto-recovers on empty qq viewport and accepts mock_scroll_recovery
+    vlm_up = _mock_vision_router(
+        {"action": "swipe", "x_norm": 0.52, "y_norm": 0.72, "end_x_norm": 0.52, "end_y_norm": 0.30}
+    )
+    vg_empty = VisionGuidedPolicy(
+        llm=vlm_up,
+        goal_text="探索",
+        cloth_id="qq",
+        cloth_backend="mock",
+        step_index=0,
+        action_hint="auto",
+    )
+    rec = await vg_empty.decide_async(full_empty, slot)
+    assert isinstance(rec, Swipe) and rec.end_px[1] > rec.start_px[1]
+    assert vlm_up.complete.await_count == 0  # type: ignore[attr-defined]
+    ver_mock = vg_empty.verify(full_empty, full_empty)
+    assert ver_mock.hit is True and ver_mock.signal == "mock_scroll_recovery"
+
+    # Under adb backend, empty viewport recovery still requires real visual delta
+    vg_empty_adb = VisionGuidedPolicy(
+        llm=vlm_up,
+        goal_text="探索",
+        cloth_id="qq",
+        cloth_backend="adb",
+        step_index=0,
+        action_hint="auto",
+    )
+    rec_adb = await vg_empty_adb.decide_async(full_empty, slot)
+    assert isinstance(rec_adb, Swipe) and rec_adb.end_px[1] > rec_adb.start_px[1]
+    assert vg_empty_adb.verify(full_empty, full_empty).hit is False
+
+    # On qq mock odd step, VLM upward swipe is flipped to downward swipe
+    vg_odd = VisionGuidedPolicy(
+        llm=vlm_up,
+        goal_text="探索",
+        cloth_id="qq",
+        cloth_backend="mock",
+        step_index=1,
+        action_hint="auto",
+    )
+    flipped = await vg_odd.decide_async(content_obs, slot)
+    assert isinstance(flipped, Swipe) and flipped.end_px[1] > flipped.start_px[1]

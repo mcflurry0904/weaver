@@ -98,6 +98,7 @@ def cloth_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             slot.target_kind = "magic_cloth"
             slot.control_mode = "macro"
             slot.cloth_provider_id = provider.provider_id
+            slot.cloth_backend = receipt.backend
             slot.cartridge_id = receipt.cloth_id
             slot.cloth_seed = receipt.seed
             slot.cloth_route = receipt.route
@@ -124,7 +125,7 @@ def cloth_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             slot.target_kind = "web_mock"
             slot.control_mode = "patrol"
             slot.cartridge_id = rt.cfg.scheduler.policies.get(slot_id, rt.cfg.policy)
-            slot.cloth_provider_id = slot.cloth_seed = slot.cloth_route = None
+            slot.cloth_provider_id = slot.cloth_backend = slot.cloth_seed = slot.cloth_route = None
             slot.cloth_params = {}
             result = await publish(slot, uncertain=not confirmed)
             rt.brain.mark_human_activity(slot_id, "unmount_cloth")

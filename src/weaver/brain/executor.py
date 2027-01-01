@@ -282,6 +282,11 @@ class BrainExecutor:
                 params.setdefault("strokes", 3)
             elif skill == "cloth_explore":
                 params.setdefault("steps", 3)
+            elif skill == "send_message":
+                params.setdefault("target", "林同学")
+                params.setdefault("text", "状态正常，继续联调")
+            elif skill == "like_latest_post":
+                params.setdefault("target", "林同学")
             try:
                 run = await rt.macros.enqueue(
                     s, MacroGoal(skill=skill, params=params), "autonomous"
@@ -361,6 +366,7 @@ class BrainExecutor:
             s.target_kind = "magic_cloth"
             s.control_mode = "macro"
             s.cloth_provider_id = provider.provider_id
+            s.cloth_backend = receipt.backend
             s.cartridge_id = receipt.cloth_id
             s.cloth_seed = receipt.seed
             s.cloth_route = receipt.route
@@ -381,7 +387,7 @@ class BrainExecutor:
             s.target_kind = "web_mock"
             s.control_mode = "patrol"
             s.cartridge_id = rt.cfg.scheduler.policies.get(slot_id, rt.cfg.policy)
-            s.cloth_provider_id = s.cloth_seed = s.cloth_route = None
+            s.cloth_provider_id = s.cloth_backend = s.cloth_seed = s.cloth_route = None
             s.cloth_params = {}
             s.carrier_changed_ms = now_ms()
             if not confirmed:

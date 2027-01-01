@@ -29,6 +29,7 @@ class MacroEngine:
         self.rack = rack
         self.store = store
         self.queue: dict[str, MacroRun] = {}
+        self.last_run: dict[str, dict[str, str]] = {}
         self.emit: Callable[[str, str, dict[str, Any]], None] = lambda *_: None
         self.position = 0
 
@@ -145,6 +146,7 @@ class MacroEngine:
             position=self.position,
         )
         self.queue[run.run_id] = run
+        self.last_run[run.slot_id] = {"skill": run.goal.skill, "status": run.status}
         return await self.save(run)
 
     def reserved(self) -> set[str]:
@@ -239,4 +241,5 @@ class MacroEngine:
                 run.status = "QUEUED"
         else:
             run.transition("FAILED")
+        self.last_run[run.slot_id] = {"skill": run.goal.skill, "status": run.status}
         await self.save(run, "hitl.pending" if review else None)

@@ -513,7 +513,14 @@ async def test_executor_proposals_mount_unmount_stop_and_errors(tmp_path: Path, 
         )
 
         async def fake_mount(provider: Any, slot_id: str, choice: Any) -> Any:
-            return SimpleNamespace(slot_id=slot_id, cloth_id=choice.cloth_id, route=choice.route or "r1", seed=1, params={})
+            return SimpleNamespace(
+                slot_id=slot_id,
+                cloth_id=choice.cloth_id,
+                route=choice.route or "r1",
+                seed=1,
+                params={},
+                backend="mock",
+            )
 
         async def fake_unmount_ok(provider: Any, slot_id: str) -> bool:
             return True

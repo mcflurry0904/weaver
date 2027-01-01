@@ -124,7 +124,11 @@ class RackObserver:
                     "faulted": bool(s.faulted),
                     "target_kind": s.target_kind,
                     "cartridge_id": s.cartridge_id,
+                    "cloth_backend": s.cloth_backend,
                     "cloth_route": s.cloth_route,
+                    "busy": self._rt.busy(s.slot_id),
+                    "failures": s.failures,
+                    "recent_macro": self._rt.macros.last_run.get(s.slot_id),
                     "available_skills": self._slot_available_skills(s.slot_id, s.target_kind),
                     "patrol_enabled": bool(s.patrol_enabled),
                     "control_mode": s.control_mode,
@@ -142,6 +146,7 @@ class RackObserver:
         current_kind = self._rt.current.kind if self._rt.current is not None else None
         payload: dict[str, Any] = {
             "rack_id": self._rt.rack,
+            "run_mode": getattr(self._rt, "run_mode", "standby"),
             "connected": bool(self._rt.connected),
             "ready": bool(self._rt.ready),
             "standby": bool(self._rt.standby),

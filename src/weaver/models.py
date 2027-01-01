@@ -50,6 +50,7 @@ class SlotSnapshot(PowerReading):
     cartridge_id: str = "target_grid"
     carrier_changed_ms: int | None = None
     cloth_provider_id: str | None = None
+    cloth_backend: Literal["mock", "adb"] | None = None
     cloth_route: str | None = None
     cloth_seed: int | None = None
     cloth_params: dict[str, str] = Field(default_factory=dict)

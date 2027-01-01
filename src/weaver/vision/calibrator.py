@@ -58,6 +58,12 @@ def screen_passes(image: Image) -> Iterator[list[Matrix]]:
     # 彩色/深色魔法布屏幕兜底：按亮度或饱和度分割屏幕发光区。
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    lit_hi = np.where((gray >= 145) | ((hsv[:, :, 1] >= 50) & (hsv[:, :, 2] >= 120)), 255, 0).astype(
+        np.uint8
+    )
+    yield _outlines(lit_hi, min_fill=0.85)
+    opened_lit_hi = cv2.morphologyEx(lit_hi, cv2.MORPH_OPEN, kernel)
+    yield _outlines(np.asarray(opened_lit_hi, np.uint8), min_fill=0.85)
     lit = np.where((gray >= 110) | ((hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 75)), 255, 0).astype(
         np.uint8
     )

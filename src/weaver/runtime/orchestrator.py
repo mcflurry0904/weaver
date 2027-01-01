@@ -16,7 +16,7 @@ from ..cloths.registry import ProviderRegistry
 from ..config import WeaverConfig
 from ..loop.runner import DriftDetected, SeeDecideActRunner
 from ..macros.engine import MacroEngine
-from ..macros.models import MacroStep
+from ..macros.models import MacroRun, MacroStep
 from ..macros.review import EngagePolicy, PendingReview, Review
 from ..models import PowerControlMode, PowerReading, RunMode, Slot, SlotSnapshot, SlotState
 from ..ops.circuit_breaker import AlarmCircuitBreaker, CircuitState
@@ -37,6 +37,23 @@ from .sentry import SentryMonitor
 from .video import VideoHub
 
 logger = logging.getLogger(__name__)
+
+
+def _macro_history(run: MacroRun | None) -> tuple[str, ...]:
+    if run is None or run.completed <= 0:
+        return ()
+    items: list[str] = []
+    for idx, step in enumerate(run.steps[: run.completed], 1):
+        intent = step.intent if isinstance(step.intent, dict) else {}
+        t = intent.get("type")
+        if t == "tap" and isinstance(intent.get("pixel_xy"), list | tuple):
+            px = intent["pixel_xy"]
+            items.append(f"step{idx}:tap({int(px[0])},{int(px[1])})")
+        elif t == "swipe":
+            items.append(f"step{idx}:swipe")
+        else:
+            items.append(f"step{idx}:{step.phase}")
+    return tuple(items[-4:])
 
 
 class PowerControlError(RuntimeError):
@@ -190,7 +207,11 @@ class MultiSlotOrchestrator:
                     seed=slot.cloth_seed or 0,
                     params=slot.cloth_params,
                 )
-                await proxy.mount(provider, key, choice)
+                receipt = await proxy.mount(provider, key, choice)
+                if slot.cloth_backend != receipt.backend:
+                    slot.cloth_backend = receipt.backend
+                    await self.store.save_slot(self.rack, slot)
+                    self.slot_event(key)
                 reconciled = True
             except (httpx.HTTPError, proxy.Rejected, ValueError) as exc:
                 logger.warning("reconcile %s on %s failed: %s", provider_id, key, exc)
@@ -227,6 +248,8 @@ class MultiSlotOrchestrator:
                 raise RuntimeError("未配置可用 LLM，无法进入托管模式")
             self.run_mode = "autopilot"
             self.set_auto_cruise(False, keep_mode=True)
+            self.brain.clear_human_yields()
+            self.brain.on_event("mode.autopilot", None, {})
             self.hub.emit("brain.updated", None, self.brain.summary())
             return
         self.run_mode = mode
@@ -491,6 +514,7 @@ class MultiSlotOrchestrator:
                 if s.target_kind == "magic_cloth" and not s.cloth_provider_id:
                     s.target_kind = "web_mock"
                     s.control_mode = "macro"
+                    s.cloth_backend = None
                     s.cartridge_id = self.cfg.scheduler.policies.get(k, self.cfg.policy)
                 if "cartridge_id" not in s.model_fields_set:
                     s.cartridge_id = self.cfg.scheduler.policies.get(k, self.cfg.policy)
@@ -949,6 +973,7 @@ class MultiSlotOrchestrator:
                         step_index=int(sp.get("step_index", run.completed if run else 0)),
                         cloth_id=f.data.cartridge_id,
                         route=f.data.cloth_route or "",
+                        previous_actions=_macro_history(run),
                     )
                 elif phase == "swipe_card":
                     raw_dir = str(sp.get("direction") or "auto")
@@ -971,6 +996,8 @@ class MultiSlotOrchestrator:
                         goal_text=str(sp.get("goal_text") or review.step.description),
                         cloth_id=f.data.cartridge_id,
                         route=f.data.cloth_route or "",
+                        cloth_backend=f.data.cloth_backend,
+                        previous_actions=_macro_history(run),
                         step_index=int(sp.get("step_index", run.completed if run else 0)),
                         action_hint=hint,  # type: ignore[arg-type]
                         params=sp,

@@ -159,6 +159,10 @@ class ShadowBrain:
         pending_rows = await self.store.proposals(self.rack_id, status="PENDING", limit=50)
         self.pending_proposals = {row["proposal_id"]: row for row in pending_rows}
 
+    def clear_human_yields(self) -> None:
+        if self._human_yield_until_ms:
+            self._human_yield_until_ms.clear()
+
     def mark_human_activity(self, slot_id: str, source: str = "operator") -> None:
         if not slot_id or self.cfg.human_yield_s <= 0:
             return
@@ -445,8 +449,14 @@ class ShadowBrain:
                 '动作参数约定：recommend_macro 的 params 为 {"skill":"<技能名>","params":{<必填参数>}}；'
                 'propose_mount_cloth 的 params 为 {"provider_id":"...","cloth_id":"...","route":"..."}（取自 online_cloths）。\n'
                 "魔法布托管规则：已挂载魔法布（target_kind='magic_cloth'）的机位不参与底层自动巡航；"
-                "托管模式下若某魔法布机位健康、空闲、未暂停且未被人工抢占（且符合活跃 Mission 约束），"
-                "应优先使用其 available_skills 发起 recommend_macro（如 play_whack/swipe_cards/draw_canvas/browse_feed/send_message/like_latest_post，或 cloth_explore 配 {\"steps\":2}），而非只输出 noop。\n"
+                "严禁向 busy=true 或 state != 'IDLE' 的机位下发 recommend_macro；"
+                "若某机位 drift=true 且 busy=false 且未暂停，下发 recommend_recalibrate；"
+                "托管模式下若某魔法布机位健康、空闲（busy=false 且 state='IDLE'）、未暂停且未被人工抢占（且符合活跃 Mission 约束），"
+                "应优先轮换使用其原生 available_skills（避免死循环只发同一个技能）："
+                "playground 轮换 play_whack（{\"rounds\":3}）、swipe_cards（{\"count\":3}）、draw_canvas（{\"strokes\":3}）、cloth_explore（{\"steps\":3}）；"
+                "demo_social 优先 browse_feed（{\"count\":3}）或 cloth_explore（{\"steps\":3}）；"
+                "qq 轮换 like_latest_post（{\"target\":\"林同学\"}）、send_message（{\"target\":\"林同学\",\"text\":\"状态正常，继续联调\"}）、cloth_explore（{\"steps\":3}）；"
+                "若 recent_macro.skill 刚执行过或失败，优先切换到其他可用技能。\n"
                 f"decisions 最多返回 {self.cfg.max_decisions_per_tick} 条；状态稳定且无待互动魔法布机位时返回 1 条 noop 或 observe。"
             )
             user_prompt = json.dumps(
