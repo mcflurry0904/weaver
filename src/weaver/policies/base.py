@@ -19,3 +19,6 @@ class VisualPolicy:
         self, analyzer: ScreenAnalyzer, frame: CameraFrame, slot: Slot
     ) -> ScreenObservation:
         return analyzer.analyze(frame, slot)
+
+    async def decide_async(self, obs: ScreenObservation, slot: Slot) -> ActionIntent | None:
+        return self.decide(obs, slot)  # type: ignore[attr-defined,no-any-return]

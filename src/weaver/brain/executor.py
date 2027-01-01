@@ -261,16 +261,27 @@ class BrainExecutor:
         if item.kind == "recommend_macro":
             if rt.busy(slot_id) or s.paused or s.hot or s.faulted or s.drift:
                 return False, "机位当前状态不允许入队宏", {}
+            if active_mission is not None and active_mission.spec.allowed_cloths:
+                if s.cartridge_id not in active_mission.spec.allowed_cloths:
+                    return False, "超出 Mission 允许载体", {}
             skill = str(item.params.get("skill") or "").strip()
             if not skill:
                 return False, "缺少宏技能名", {}
-            catalog = rt.macros.catalog(s.target_kind, s.cartridge_id, s.cloth_provider_id)
-            entry = next((c for c in catalog if c.get("skill") == skill), None)
-            if entry is None or entry.get("unavailable_reason"):
-                return False, f"技能不可用: {skill}", {}
-            params = item.params.get("params")
-            if not isinstance(params, dict):
-                params = {}
+            if skill not in {"cloth_explore", "recalibrate_slot"}:
+                catalog = rt.macros.catalog(s.target_kind, s.cartridge_id, s.cloth_provider_id)
+                entry = next((c for c in catalog if c.get("skill") == skill), None)
+                if entry is None or entry.get("unavailable_reason"):
+                    return False, f"技能不可用: {skill}", {}
+            raw_params = item.params.get("params")
+            params = dict(raw_params) if isinstance(raw_params, dict) else {}
+            if skill == "play_whack":
+                params.setdefault("rounds", 3)
+            elif skill in {"swipe_cards", "browse_feed"}:
+                params.setdefault("count", 3)
+            elif skill == "draw_canvas":
+                params.setdefault("strokes", 3)
+            elif skill == "cloth_explore":
+                params.setdefault("steps", 3)
             try:
                 run = await rt.macros.enqueue(
                     s, MacroGoal(skill=skill, params=params), "autonomous"

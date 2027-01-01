@@ -17,6 +17,11 @@ class Browse(Count):
     engage: bool = Field(default=True, title="浏览后点按卡片")
 
 
+class Explore(Contract):
+    steps: int = Field(default=3, ge=1, le=20, title="探索步数", strict=True)
+    goal: str = Field(default="", max_length=120, title="玩法目标（可选）")
+
+
 @dataclass(frozen=True)
 class MacroSkill:
     skill: str
@@ -108,22 +113,157 @@ for template in [
 
 # 目录只声明能力和入参。实际动作由本地已知的视觉策略决定，不能执行服务下发的指令。
 TAP_SKILLS = {"play_whack", "target_burst"}
-FEED_SKILLS = {"swipe_cards", "browse_feed", "feed_browse_engage"}
-VISUAL_SKILLS = TAP_SKILLS | FEED_SKILLS
+CARD_SWIPE_SKILLS = {"swipe_cards"}
+FEED_SKILLS = {"browse_feed", "feed_browse_engage"}
+DRAW_SKILLS = {"draw_canvas"}
+QQ_SKILLS = {"send_message", "like_latest_post"}
+VISUAL_SKILLS = TAP_SKILLS | CARD_SWIPE_SKILLS | FEED_SKILLS | DRAW_SKILLS | QQ_SKILLS
 
 
-def cloth_steps(skill: Skill, goal: MacroGoal) -> list[MacroStep]:
+def explore_template() -> dict[str, Any]:
+    return dict(
+        skill="cloth_explore",
+        label="自由探索互动",
+        target_kind="magic_cloth",
+        cartridge_ids=(),
+        parameters=Explore.model_json_schema(),
+    )
+
+
+def explore_cloth(
+    params: dict[str, Any], *, cloth_id: str = "", route: str = ""
+) -> list[MacroStep]:
+    opts = Explore.model_validate(params)
+    goal_text = opts.goal.strip() or f"探索魔法布「{cloth_id or '当前载体'}」页面中的可交互控件"
+    return [
+        MacroStep(
+            phase="vision_act",
+            description=f"自由探索互动 · {i + 1}/{opts.steps} · {goal_text}",
+            policy="feed_scroll",
+            step_params={
+                "action_hint": "auto",
+                "goal_text": goal_text,
+                "cloth_id": cloth_id,
+                "route": route,
+                "step_index": i,
+            },
+        )
+        for i in range(opts.steps)
+    ]
+
+
+def cloth_steps(
+    skill: Skill, goal: MacroGoal, *, cloth_id: str = "", route: str = ""
+) -> list[MacroStep]:
     check_params(skill.parameters, goal.params)
     params = goal.params
-    if skill.skill in TAP_SKILLS:
+    if skill.skill == "play_whack":
+        count = Count(count=params.get("rounds", params.get("count", 1))).count
+        steps = [
+            MacroStep(
+                phase="whack",
+                description=f"识别并点击目标 · 第 {i + 1} 轮",
+                policy="target_grid",
+                step_params={"step_index": i, "cloth_id": cloth_id, "route": route},
+            )
+            for i in range(count)
+        ]
+    elif skill.skill in TAP_SKILLS:
         count = Count(count=params.get("rounds", params.get("count", 1))).count
         steps = burst({"count": count})
+    elif skill.skill in CARD_SWIPE_SKILLS:
+        count = Count(count=params.get("count", 1)).count
+        steps = [
+            MacroStep(
+                phase="swipe_card",
+                description=f"滑动卡片并核验变化 · 第 {i + 1} 次",
+                policy="feed_scroll",
+                step_params={
+                    "direction": "auto",
+                    "step_index": i,
+                    "cloth_id": cloth_id,
+                    "route": route,
+                },
+            )
+            for i in range(count)
+        ]
     elif skill.skill in FEED_SKILLS:
         options = Browse(
             count=params.get("count", 1),
-            engage=params.get("engage", skill.skill != "swipe_cards"),
+            engage=params.get("engage", True),
         )
         steps = browse(options.model_dump())
+    elif skill.skill in DRAW_SKILLS:
+        strokes = int(params.get("strokes", 1))
+        if not 1 <= strokes <= 50:
+            raise ValueError("strokes 必须在 1 至 50 之间")
+        steps = [
+            MacroStep(
+                phase="draw_canvas",
+                description=f"绘制轨迹并核验画布变化 · 第 {i + 1} 笔",
+                policy="feed_scroll",
+                step_params={"step_index": i, "cloth_id": cloth_id, "route": route},
+            )
+            for i in range(strokes)
+        ]
+    elif skill.skill == "send_message":
+        target = str(params["target"]).strip()
+        text = str(params["text"]).strip()
+        steps = [
+            MacroStep(
+                phase="vision_act",
+                description=f"定位联系人/会话「{target}」",
+                policy="feed_scroll",
+                step_params={
+                    "action_hint": "tap",
+                    "target": target,
+                    "text": text,
+                    "goal_text": f"在QQ画面定位并打开与「{target}」相关的会话或入口",
+                    "cloth_id": cloth_id,
+                    "route": route,
+                    "step_index": 0,
+                },
+            ),
+            MacroStep(
+                phase="vision_act",
+                description=f"触发发送或回复「{text}」",
+                policy="feed_scroll",
+                risk=True,
+                step_params={
+                    "action_hint": "tap",
+                    "target": target,
+                    "text": text,
+                    "goal_text": f"在QQ会话画面中定位发送/输入/快捷回复按钮以向「{target}」发送「{text}」",
+                    "cloth_id": cloth_id,
+                    "route": route,
+                    "step_index": 1,
+                },
+            ),
+        ]
+    elif skill.skill == "like_latest_post":
+        target = str(params["target"]).strip()
+        steps = [
+            MacroStep(
+                phase="swipe_card",
+                description=f"浏览动态查找「{target}」",
+                policy="feed_scroll",
+                step_params={"direction": "up", "target": target, "step_index": 0},
+            ),
+            MacroStep(
+                phase="vision_act",
+                description=f"点赞「{target}」最新动态",
+                policy="feed_scroll",
+                risk=True,
+                step_params={
+                    "action_hint": "tap",
+                    "target": target,
+                    "goal_text": f"在画面中定位「{target}」的最新动态卡片或点赞按钮并点击",
+                    "cloth_id": cloth_id,
+                    "route": route,
+                    "step_index": 1,
+                },
+            ),
+        ]
     else:
         raise ValueError("该技能尚未装配本地视觉策略")
     for i, step in enumerate(steps, 1):

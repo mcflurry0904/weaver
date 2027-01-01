@@ -58,6 +58,8 @@ const captions: Record<string, string> = {
   target: "目标",
   text: "内容",
   strokes: "笔画数",
+  steps: "探索步数",
+  goal: "玩法目标（可选）",
 };
 function Parameters({ schema }: { schema: Schema }) {
   return (
@@ -381,7 +383,38 @@ function Launch({ s, path, disabled, ready, run, cloths }: Props) {
     let active = true;
     request<Template[]>("/macros/catalog?" + query)
       .then((list) => {
-        if (active) setTemplates(list);
+        if (!active) return;
+        if (
+          s.target_kind === "magic_cloth" &&
+          !list.some((item) => item.skill === "cloth_explore")
+        ) {
+          setTemplates([
+            ...list,
+            {
+              skill: "cloth_explore",
+              label: "自由探索互动",
+              parameters: {
+                properties: {
+                  steps: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 20,
+                    default: 3,
+                    title: "探索步数",
+                  },
+                  goal: {
+                    type: "string",
+                    maxLength: 120,
+                    title: "玩法目标（可选）",
+                  },
+                },
+                required: ["steps"],
+              },
+            },
+          ]);
+        } else {
+          setTemplates(list);
+        }
       })
       .catch(() => {
         if (active) {

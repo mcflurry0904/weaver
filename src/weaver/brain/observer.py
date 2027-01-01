@@ -48,11 +48,63 @@ class RackObserver:
         for fsm in self._rt.slots.values():
             if fsm.data.cartridge_id:
                 ids.add(fsm.data.cartridge_id)
-        for provider in self._rt.cloths.providers():
-            for item in provider.get("catalog") or []:
-                if isinstance(item, dict) and isinstance(item.get("cloth_id"), str):
-                    ids.add(item["cloth_id"])
+        for item in self.online_cloths():
+            ids.add(item["cloth_id"])
         return sorted(ids)
+
+    def online_cloths(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for provider in sorted(
+            self._rt.cloths.providers(), key=lambda p: str(p.get("provider_id") or "")
+        ):
+            if not provider.get("online"):
+                continue
+            pid = str(provider.get("provider_id") or "")
+            for cloth in sorted(
+                provider.get("cloths") or [], key=lambda c: str(c.get("cloth_id") or "")
+            ):
+                if not isinstance(cloth, dict):
+                    continue
+                cid = str(cloth.get("cloth_id") or "")
+                if not cid:
+                    continue
+                skills = [
+                    str(sk.get("skill") or "")
+                    for sk in (cloth.get("skills") or [])
+                    if isinstance(sk, dict) and sk.get("skill")
+                ]
+                rows.append(
+                    {
+                        "provider_id": pid,
+                        "cloth_id": cid,
+                        "label": str(cloth.get("label") or cid),
+                        "routes": [str(r) for r in (cloth.get("routes") or [])],
+                        "skills": sorted(skills),
+                    }
+                )
+        return rows
+
+    def _slot_available_skills(self, slot_id: str, target_kind: str) -> list[dict[str, Any]]:
+        skills: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in self.catalog(slot_id):
+            if item.get("unavailable_reason"):
+                continue
+            name = str(item.get("skill") or "")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            params = item.get("parameters") or {}
+            req = params.get("required") if isinstance(params, dict) else []
+            skills.append(
+                {
+                    "skill": name,
+                    "required": [str(k) for k in (req or [])],
+                }
+            )
+        if target_kind == "magic_cloth" and "cloth_explore" not in seen:
+            skills.append({"skill": "cloth_explore", "required": []})
+        return skills
 
     def slot_summary(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -72,6 +124,8 @@ class RackObserver:
                     "faulted": bool(s.faulted),
                     "target_kind": s.target_kind,
                     "cartridge_id": s.cartridge_id,
+                    "cloth_route": s.cloth_route,
+                    "available_skills": self._slot_available_skills(s.slot_id, s.target_kind),
                     "patrol_enabled": bool(s.patrol_enabled),
                     "control_mode": s.control_mode,
                 }
@@ -99,6 +153,7 @@ class RackObserver:
             "queue_len": len(self._rt.arb.queue),
             "macro_queue_len": len(self._rt.macros.queue),
             "charging_count": self._rt.charging_count(),
+            "online_cloths": self.online_cloths(),
             "slots": self.slot_summary(),
             "mission": (
                 {

@@ -70,6 +70,7 @@ class CommandParser:
         slots = self.observer.slot_ids()
         catalog = self.observer.catalog(default_slot_id)
         cloths = self.observer.available_cloth_ids()
+        online_cloths = self.observer.online_cloths()
         compact_catalog = [
             {
                 "skill": item.get("skill"),
@@ -92,6 +93,7 @@ class CommandParser:
             f"当前机位: {json.dumps(slots, ensure_ascii=False)}\n"
             f"默认机位: {default_slot_id or (slots[0] if slots else '')}\n"
             f"可用载体: {json.dumps(cloths, ensure_ascii=False)}\n"
+            f"在线魔法布: {json.dumps(online_cloths, ensure_ascii=False)}\n"
             f"技能目录: {json.dumps(compact_catalog, ensure_ascii=False)}"
         )
         req = LLMRequest(

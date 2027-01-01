@@ -442,7 +442,12 @@ class ShadowBrain:
                 "只输出符合 schema 的严格 JSON 对象，禁止解释。\n"
                 "语气要求：简短中文运维日志风格，禁止第一人称、表情符号、置信度百分比或推理链。\n"
                 '输出格式：{"summary":"简短摘要","decisions":[{"kind":"observe|noop|warn|inspect_slot|recommend_macro|recommend_charge|recommend_pause|recommend_recalibrate|propose_mount_cloth|propose_resume_slot|propose_stop_mission","slot_id":"phone_01"或null,"action":"动作短语","reason":"简短原因","params":{}}]}\n'
-                f"decisions 最多返回 {self.cfg.max_decisions_per_tick} 条；状态稳定时返回 1 条 noop 或 observe。"
+                '动作参数约定：recommend_macro 的 params 为 {"skill":"<技能名>","params":{<必填参数>}}；'
+                'propose_mount_cloth 的 params 为 {"provider_id":"...","cloth_id":"...","route":"..."}（取自 online_cloths）。\n'
+                "魔法布托管规则：已挂载魔法布（target_kind='magic_cloth'）的机位不参与底层自动巡航；"
+                "托管模式下若某魔法布机位健康、空闲、未暂停且未被人工抢占（且符合活跃 Mission 约束），"
+                "应优先使用其 available_skills 发起 recommend_macro（如 play_whack/swipe_cards/draw_canvas/browse_feed/send_message/like_latest_post，或 cloth_explore 配 {\"steps\":2}），而非只输出 noop。\n"
+                f"decisions 最多返回 {self.cfg.max_decisions_per_tick} 条；状态稳定且无待互动魔法布机位时返回 1 条 noop 或 observe。"
             )
             user_prompt = json.dumps(
                 {

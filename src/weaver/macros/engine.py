@@ -8,7 +8,7 @@ from ..scheduler.arbiter import Work
 from ..scheduler.fsm import SlotStateMachine
 from ..storage.store import StateStore
 from .models import Decision, HitlDecision, MacroGoal, MacroRun
-from .skills import VISUAL_SKILLS, cloth_steps, registry
+from .skills import VISUAL_SKILLS, cloth_steps, explore_cloth, explore_template, registry
 
 
 class Conflict(ValueError):
@@ -70,13 +70,25 @@ class MacroEngine:
         items = [s.template() for s in registry.skills.values() if s.matches(kind, cartridge)]
         if self.cloths and kind == "magic_cloth" and cartridge:
             for service, cloth in self.cloths.available(provider, cartridge):
-                for skill in cloth.skills:
-                    item = skill.model_dump() | dict(
-                        provider_id=service.provider_id, target_kind=kind, cartridge_ids=[cartridge]
+                if cloth.skills:
+                    for skill in cloth.skills:
+                        item = skill.model_dump() | dict(
+                            provider_id=service.provider_id,
+                            target_kind=kind,
+                            cartridge_ids=[cartridge],
+                        )
+                        if skill.skill not in VISUAL_SKILLS:
+                            item["unavailable_reason"] = "尚未装配该技能的本地视觉策略"
+                        items.append(item)
+                else:
+                    items.append(
+                        explore_template()
+                        | dict(
+                            provider_id=service.provider_id,
+                            target_kind=kind,
+                            cartridge_ids=[cartridge],
+                        )
                     )
-                    if skill.skill not in VISUAL_SKILLS:
-                        item["unavailable_reason"] = "尚未装配该技能的本地视觉策略"
-                    items.append(item)
         return items
 
     def cloth_skill(self, name: str, cartridge: str | None, provider: str | None) -> Skill:
@@ -96,11 +108,28 @@ class MacroEngine:
         self, slot: SlotSnapshot, goal: MacroGoal, mode: ExecutionMode | None = None
     ) -> MacroRun:
         if slot.target_kind == "magic_cloth":
-            if not slot.cloth_provider_id:
-                raise ValueError("请先挂载魔法布")
-            advertised = self.cloth_skill(goal.skill, slot.cartridge_id, slot.cloth_provider_id)
-            label = advertised.label
-            steps = cloth_steps(advertised, goal)
+            if goal.skill == "recalibrate_slot":
+                skill = registry.validate(goal, "web_mock", None)
+                label = skill.label
+                steps = skill.expand(goal.params)
+            elif goal.skill == "cloth_explore":
+                label = "自由探索互动"
+                steps = explore_cloth(
+                    goal.params,
+                    cloth_id=slot.cartridge_id,
+                    route=slot.cloth_route or "",
+                )
+            else:
+                if not slot.cloth_provider_id:
+                    raise ValueError("请先挂载魔法布")
+                advertised = self.cloth_skill(goal.skill, slot.cartridge_id, slot.cloth_provider_id)
+                label = advertised.label
+                steps = cloth_steps(
+                    advertised,
+                    goal,
+                    cloth_id=slot.cartridge_id,
+                    route=slot.cloth_route or "",
+                )
         else:
             skill = registry.validate(goal, slot.target_kind, slot.cartridge_id)
             label = skill.label

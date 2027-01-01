@@ -447,8 +447,8 @@ try {
 
   await btn("多机时间泳道").click();
   await id("brain-swimlane-row").waitFor();
-  await page.locator(".decisionDot.executed").first().waitFor();
-  await page.locator(".decisionDot.executed").first().click();
+  await page.locator(".decisionDot.executed").last().waitFor();
+  await page.locator(".decisionDot.executed").last().click();
   await id("decision-detail").filter({ hasText: "[已执行]" }).waitFor();
   await shot("03_swimlane_autopilot");
   await page.keyboard.press("Escape");

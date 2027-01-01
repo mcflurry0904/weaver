@@ -21,6 +21,12 @@ from ..macros.review import EngagePolicy, PendingReview, Review
 from ..models import PowerControlMode, PowerReading, RunMode, Slot, SlotSnapshot, SlotState
 from ..ops.circuit_breaker import AlarmCircuitBreaker, CircuitState
 from ..ops.power_thermal import PowerThermalGuard
+from ..policies.magic_cloth import (
+    CardSwipePolicy,
+    DrawCanvasPolicy,
+    VisionGuidedPolicy,
+    WhackPolicy,
+)
 from ..scheduler.anti_mutex import AntiMutexScheduler
 from ..scheduler.arbiter import Priority, RackArbiter, Work, WorkWithdrawn, trace_id
 from ..scheduler.fsm import SlotStateMachine
@@ -932,8 +938,43 @@ class MultiSlotOrchestrator:
             self._last_healthy_slot = None
             original = runner.policy
             runner.review = review
-            if review and review.step.phase == "engage":
-                runner.policy = EngagePolicy()
+            if review:
+                sp = review.step.step_params or {}
+                phase = review.step.phase
+                if phase == "engage":
+                    runner.policy = EngagePolicy()
+                elif phase == "whack":
+                    runner.policy = WhackPolicy(
+                        llm=self.llm,
+                        step_index=int(sp.get("step_index", run.completed if run else 0)),
+                        cloth_id=f.data.cartridge_id,
+                        route=f.data.cloth_route or "",
+                    )
+                elif phase == "swipe_card":
+                    raw_dir = str(sp.get("direction") or "auto")
+                    direction = (
+                        raw_dir if raw_dir in ("auto", "up", "left", "right") else "auto"
+                    )
+                    runner.policy = CardSwipePolicy(
+                        direction=direction,  # type: ignore[arg-type]
+                        step_index=int(sp.get("step_index", run.completed if run else 0)),
+                    )
+                elif phase == "draw_canvas":
+                    runner.policy = DrawCanvasPolicy(
+                        step_index=int(sp.get("step_index", run.completed if run else 0)),
+                    )
+                elif phase == "vision_act":
+                    raw_hint = str(sp.get("action_hint") or "auto")
+                    hint = raw_hint if raw_hint in ("tap", "swipe", "auto") else "auto"
+                    runner.policy = VisionGuidedPolicy(
+                        llm=self.llm,
+                        goal_text=str(sp.get("goal_text") or review.step.description),
+                        cloth_id=f.data.cartridge_id,
+                        route=f.data.cloth_route or "",
+                        step_index=int(sp.get("step_index", run.completed if run else 0)),
+                        action_hint=hint,  # type: ignore[arg-type]
+                        params=sp,
+                    )
             try:
                 ok = await runner.run_managed(trace, cal)
             finally:

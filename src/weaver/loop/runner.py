@@ -202,7 +202,11 @@ class SeeDecideActRunner:
     async def _attempt(self, slot: Slot) -> tuple[ScreenObservation, ActionIntent, Point]:
         before = await self._look(slot, "before")
         self._fresh(before.timestamp_ms)
-        intent = self.policy.decide(before, slot)
+        decide_async = getattr(self.policy, "decide_async", None)
+        if callable(decide_async):
+            intent = await decide_async(before, slot)
+        else:
+            intent = self.policy.decide(before, slot)
         if self.review:
             intent = self.review.plan(self.out, slot, before, intent)
         elif isinstance(intent, Tap | Swipe):

@@ -50,6 +50,7 @@ class MacroStep(Contract):
     duration_ms: int = 0
     error: str | None = None
     attempts: int = 0
+    step_params: dict[str, Any] = Field(default_factory=dict)
 
 
 class MacroRun(Contract):
