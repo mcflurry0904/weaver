@@ -190,11 +190,73 @@ export interface Segment {
   end_ms: number;
   macro_run_id?: string;
 }
+export interface MissionSpec {
+  title: string;
+  slots: string[];
+  duration_min: number;
+  allowed_cloths: string[];
+  max_arena_score?: number | null;
+  notes: string;
+}
+export interface Mission {
+  mission_id: string;
+  rack_id: string;
+  status: "ACTIVE" | "COMPLETED" | "STOPPED";
+  created_ms: number;
+  updated_ms: number;
+  expires_ms: number;
+  spec: MissionSpec;
+  stopped_reason?: string | null;
+}
+export interface BrainSummary {
+  mode: "shadow";
+  configured: boolean;
+  eval_count: number;
+  skip_count: number;
+  decision_count: number;
+  error_count: number;
+  last_eval_ms: number | null;
+  last_digest: string | null;
+  last_summary: string;
+  last_skip_reason: string | null;
+  last_error: string | null;
+}
+export interface BrainDecision {
+  id?: number;
+  ts_ms: number;
+  rack_id: string;
+  slot_id: string | null;
+  mission_id: string | null;
+  kind: string;
+  action: string;
+  reason: string;
+  shadow: boolean;
+  data?: Record<string, unknown>;
+}
+export interface ParseResult {
+  kind: "macro" | "mission";
+  macro?: {
+    slot_id: string;
+    skill: string;
+    params: Record<string, string | number | boolean>;
+    execution_mode?: Mode | null;
+    summary: string;
+  } | null;
+  mission?: {
+    spec: MissionSpec;
+    summary: string;
+  } | null;
+  provider?: string;
+  model?: string;
+  latency_ms?: number;
+}
 export interface Snapshot {
   rack: Rack;
   slots: Slot[];
   macros: Run[];
   sentry?: Sentry;
+  mission?: Mission | null;
+  brain?: BrainSummary;
 }
 export const explicit = (m: Run) => m.source === "macro_manual";
 export const pending = (m?: Run) => m?.status === "AWAITING_APPROVAL";

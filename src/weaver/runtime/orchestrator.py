@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from ..brain import CommandParser, RackObserver, ShadowBrain
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Event, GatewayClient, GatewayError
 from ..clients.llm import LLMRouter
@@ -68,6 +69,12 @@ class MultiSlotOrchestrator:
         self.watcher = self.calibrator.watcher
         self.sentry = SentryMonitor(self)
         self.video = VideoHub(self)
+        self.observer = RackObserver(self)
+        self.parser = CommandParser(self.observer, self.llm)
+        self.brain = ShadowBrain(
+            self.observer, self.llm, self.store, self.hub.emit, cfg.brain, self.rack
+        )
+        self.hub.hooks.append(self.brain.on_event)
         self.runners: dict[tuple[str, str], SeeDecideActRunner] = {}
         self.connected = False
         self.current: Work | None = None
@@ -92,9 +99,17 @@ class MultiSlotOrchestrator:
         await self.store.open()
         await self.breaker.restore()
         await self.macros.restore(hold_queued=not self.auto_cruise_enabled)
+        await self.brain.restore()
         self.tasks = [
             asyncio.create_task(fn())
-            for fn in (self._listen, self._energy, self._recovery, self._worker, self.sentry.poll)
+            for fn in (
+                self._listen,
+                self._energy,
+                self._recovery,
+                self._worker,
+                self.sentry.poll,
+                self.brain.run,
+            )
         ]
         self.tasks.append(asyncio.create_task(self.cloths.monitor()))
         for task in self.tasks:
@@ -112,6 +127,7 @@ class MultiSlotOrchestrator:
             other.cancel()
 
     async def close(self) -> None:
+        self.hub.close()
         await self.video.close()
         for t in (*self.tasks, *self._bg_tasks):
             t.cancel()
@@ -279,6 +295,10 @@ class MultiSlotOrchestrator:
             slots=[self.slot_payload(k) for k in self.slots if not slot or slot == k],
             macros=self.queue(slot),
             sentry=self.sentry.state(),
+            mission=self.brain.active_mission.model_dump(mode="json")
+            if self.brain.active_mission
+            else None,
+            brain=self.brain.summary(),
         )
 
     def broadcast(self) -> None:

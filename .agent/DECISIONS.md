@@ -104,3 +104,13 @@
 - LLM 客户端按通讯协议（`openai_compatible`/`anthropic`/`gemini`/`mock`）与能力声明解耦，纯 `httpx` 实现，零厂商 SDK 绑死；角色路由与环境变量快捷配置均不把密钥写入文件或前端响应。
 - 视频流体验与后端观测解耦：新增 `sentry/stream.mjpg` 与 `slots/{slot_id}/stream.mjpg` 代理上游 MJPEG（无流时回退哨兵缓存帧），后台 `sentry_hz` 间隔采样不变。
 - 控制台保留 Ant Design 5 风格，去 AI 味、零成功 toast、零机器人浮球、零滚动条（1600×980 与 1440×900）；顶栏单一命令输入条（`CommandBar`），任务队列收进 Modal，历史分镜收进 `回看` Drawer，电源与温度合并为紧凑单行。
+
+## P2 启动决策（2027-01-01）
+- `ShadowBrain` 严格采用只读观察者模式（`RackObserver`），不持有仲裁器、网关、宏入队/审批、魔法布代理或巡航开关引用；所有决策以 `shadow=True` 写入 `brain_decisions`。
+- `EventHub` 增加后台 `hooks` 列表，保证零浏览器连接时影子大脑仍能接收事件并防抖触发。
+- `CommandParser` 不设正则回退；未配置 LLM 时明确返回 `503`，技能不在实时目录中时返回 `422`。
+- UI 保持 P1 收敛形态：不新增面板、抽屉或聊天框；Mission 确认在顶栏命令条就地一行完成，运行态仅在顶栏显示一枚紧凑胶囊，影子决策作为 `Swimlane` 抽屉顶部单行时间轴展示。
+- `loom-workspace/scripts/config.py` 仅将 `WEAVER_LLM_BASE_URL` / `WEAVER_LLM_MODEL` / `WEAVER_LLM_API_KEY_ENV` 等非敏感引用写入 `.runtime/weaver.yaml`，绝不落盘原始密钥。
+- 真机火山方舟实证发现 `json_object` 模式不向模型注入 HTTP `response_schema`，导致返回扁平字段；已在 `CommandParser` 与 `ShadowBrain` 系统提示词中显式给出紧凑 JSON 骨架，确保 `json_object` 与 `prompt` 两种模式均稳定解析。
+- E2E 发现 `tests/test_runner_e2e_mock.py` 的 `cameras.mjpeg_url` 返回 `"unused"` 占位符导致 `hand` 实时流离线；已在 `verify_ui_v2.py` 覆盖真实流地址，并在 `VideoHub.resolve_url()` 增加 `http://`/`https://` 协议校验。
+- `Swimlane` 的 `影子决策` 时间轴中同一秒内多个标记在 `left: 99%` 重叠会遮挡点击，改为按 `ts_ms` 升序渲染并让最新标记（与选中态）置顶。

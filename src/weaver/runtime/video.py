@@ -111,7 +111,7 @@ class VideoHub:
         try:
             cameras = await self.rt.gw.cameras(trace_id())
             cam = cameras.get(role)
-            if cam and cam.mjpeg_url:
+            if cam and cam.mjpeg_url and cam.mjpeg_url.startswith(("http://", "https://")):
                 self._urls[role] = cam.mjpeg_url
                 if role == "overhead_sentry":
                     self.rt.sentry.mjpeg_url = cam.mjpeg_url

@@ -19,6 +19,7 @@ import {
   explicit,
   clock,
   pending,
+  type BrainDecision,
   type Segment,
   type Snapshot,
 } from "./services/types";
@@ -171,29 +172,38 @@ export function Swimlane({
   root,
   open,
   setOpen,
+  brainSeq = 0,
 }: {
   state: Snapshot;
   root: string;
   open: boolean;
   setOpen: (v: boolean) => void;
+  brainSeq?: number;
 }) {
   const [list, set] = useState<Segment[]>([]);
+  const [decisions, setDecisions] = useState<BrainDecision[]>([]);
+  const [selectedDecision, setSelectedDecision] =
+    useState<BrainDecision | null>(null);
   const [now, time] = useState(Date.now);
   useEffect(() => {
     if (!open) return;
     let valid = true;
-    request<Segment[]>(root + "/swimlane")
-      .then((data) => {
-        if (valid) {
-          set(data);
-          time(Date.now());
-        }
-      })
-      .catch(() => set([]));
+    const stamp = Date.now();
+    Promise.all([
+      request<Segment[]>(root + "/swimlane").catch(() => []),
+      request<BrainDecision[]>(
+        root + "/brain/decisions?seconds=300&limit=100",
+      ).catch(() => []),
+    ]).then(([segs, decs]) => {
+      if (!valid) return;
+      set(segs);
+      setDecisions(decs);
+      time(stamp);
+    });
     return () => {
       valid = false;
     };
-  }, [open, root, state.rack.running_slot]);
+  }, [open, root, state.rack.running_slot, brainSeq]);
   return (
     <>
       <Button
@@ -209,13 +219,48 @@ export function Swimlane({
         placement="bottom"
         open={open}
         onClose={() => setOpen(false)}
-        height="min(75vh,450px)"
+        height="min(75vh,470px)"
       >
         <div className="row laneLegend">
-          <span>蓝色为显式宏，绿色为巡航或手控</span>
+          <span>蓝色为显式宏，绿色为巡航或手控，菱点为影子决策</span>
           <span className="grow" />
           {clock(now - 300000)} 至 {clock(now)}
         </div>
+        <div className="lane brainLane" data-testid="brain-swimlane-row">
+          <span>影子决策</span>
+          <div>
+            {[...decisions]
+              .sort((a, b) => a.ts_ms - b.ts_ms)
+              .map((d, idx) => {
+                const left = Math.min(
+                  99,
+                  Math.max(0.5, 100 - (now - d.ts_ms) / 3000),
+                );
+                const active =
+                  selectedDecision &&
+                  (selectedDecision.id ?? selectedDecision.ts_ms) ===
+                    (d.id ?? d.ts_ms);
+                return (
+                  <button
+                    type="button"
+                    key={d.id ?? `${d.ts_ms}-${idx}`}
+                    data-testid="brain-decision-marker"
+                    className={"decisionDot" + (active ? " active" : "")}
+                    style={{ left: `${left}%`, zIndex: active ? 200 : idx + 1 }}
+                    aria-label={`${clock(d.ts_ms)} ${d.action}`}
+                    onClick={() => setSelectedDecision(d)}
+                  />
+                );
+              })}
+          </div>
+        </div>
+        {selectedDecision && (
+          <div className="decisionDetail" data-testid="decision-detail">
+            {clock(selectedDecision.ts_ms)} ·{" "}
+            {selectedDecision.slot_id ?? "整柜"} · {selectedDecision.kind} ·{" "}
+            <b>{selectedDecision.action}</b> — {selectedDecision.reason}
+          </div>
+        )}
         {state.slots.map((s) => (
           <div className="lane" key={s.slot_id}>
             <span>{s.slot_id}</span>

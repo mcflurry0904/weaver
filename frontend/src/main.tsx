@@ -16,6 +16,7 @@ import {
 import zhCN from "antd/locale/zh_CN";
 import {
   CaretRightOutlined,
+  CloseOutlined,
   ClusterOutlined,
   ExclamationCircleFilled,
   ExperimentOutlined,
@@ -31,6 +32,7 @@ import {
   status,
   pending,
   explicit,
+  type Mission,
   type Rack,
   type Run,
   type RunMode,
@@ -62,6 +64,51 @@ function rackHealth(
   }
   if (jobs.some(pending)) return ["待放行", "waiting"];
   return ["正常", "standby"];
+}
+
+function MissionPill({ mission, root }: { mission: Mission; root: string }) {
+  const send = useCommand();
+  const [tick, setTick] = useState(Date.now);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const remainSec = Math.max(0, Math.floor((mission.expires_ms - tick) / 1000));
+  const mm = String(Math.floor(remainSec / 60)).padStart(2, "0");
+  const ss = String(remainSec % 60).padStart(2, "0");
+  const tip = [
+    mission.spec.title,
+    `槽位: ${mission.spec.slots.join(", ") || "全部"}`,
+    mission.spec.allowed_cloths.length
+      ? `允许载体: ${mission.spec.allowed_cloths.join(", ")}`
+      : "",
+    mission.spec.max_arena_score != null
+      ? `分值上限: ${mission.spec.max_arena_score}`
+      : "",
+    mission.spec.notes,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <Tooltip title={tip}>
+      <span className="missionPill" data-testid="mission-pill">
+        <i className="dot blue" />
+        <span>
+          Mission · {mission.spec.slots.length} 槽 · 剩 {mm}:{ss}
+        </span>
+        <button
+          type="button"
+          aria-label="停止 Mission"
+          data-testid="mission-stop-btn"
+          onClick={() =>
+            void send(`${root}/missions/${mission.mission_id}/stop`, {})
+          }
+        >
+          <CloseOutlined />
+        </button>
+      </span>
+    </Tooltip>
+  );
 }
 
 function Safety({
@@ -476,6 +523,9 @@ function Cockpit() {
             openSwimlane={() => setSwimlaneOpen(true)}
           />
         )}
+        {state?.mission?.status === "ACTIVE" && (
+          <MissionPill mission={state.mission} root={root} />
+        )}
         <span className="grow" />
         {state && (
           <QueueButton state={state} onClick={() => setQueueOpen(true)} />
@@ -580,6 +630,7 @@ function Cockpit() {
             root={root}
             open={swimlaneOpen}
             setOpen={setSwimlaneOpen}
+            brainSeq={data.brainSeq}
           />
         )}
       </footer>

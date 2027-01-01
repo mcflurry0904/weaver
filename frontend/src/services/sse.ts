@@ -65,6 +65,9 @@ export const events = [
   "alarm.triggered",
   "cloth.catalog.updated",
   "sentry.updated",
+  "mission.updated",
+  "brain.decision",
+  "brain.updated",
 ];
 
 function useCatalog(version: number) {
@@ -111,6 +114,7 @@ export function useCockpit(rackId: string, current: string) {
   const catalog = useCatalog(version);
   const [sentry, observe] = useState<Sentry>();
   const [epoch, refresh] = useState(0);
+  const [brainSeq, bumpBrain] = useState(0);
   const { message } = App.useApp();
   useEffect(() => {
     if (!rackId) return;
@@ -136,6 +140,25 @@ export function useCockpit(rackId: string, current: string) {
       }
       if (type === "cloth.catalog.updated") {
         sync((i) => i + 1);
+        return;
+      }
+      if (type === "brain.decision") {
+        bumpBrain((i) => i + 1);
+        return;
+      }
+      if (type === "brain.updated") {
+        set((prev) => (prev ? { ...prev, brain: p } : prev));
+        return;
+      }
+      if (type === "mission.updated") {
+        set((prev) => {
+          if (!prev) return prev;
+          const m = p?.mission;
+          return {
+            ...prev,
+            mission: m && m.status === "ACTIVE" ? m : null,
+          };
+        });
         return;
       }
       if (type === "alarm.triggered") message.error(p.reason || "网关告警");
@@ -226,5 +249,5 @@ export function useCockpit(rackId: string, current: string) {
     };
   }, [sentry, rackId, live]);
   const frames = timeline?.path === path ? timeline.frames : [];
-  return { state, live, frames, ...catalog, sentry, path };
+  return { state, live, frames, ...catalog, sentry, path, brainSeq };
 }

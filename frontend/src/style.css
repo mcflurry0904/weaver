@@ -264,6 +264,55 @@ header {
 .cmdField .ant-input-number {
   width: 68px;
 }
+.cmdMissionInline {
+  min-width: min(72vw, 620px);
+}
+.cmdError {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: max(100%, 300px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #fff2f0;
+  border: 1px solid #ffccc7;
+  border-radius: 7px;
+  color: #cf1322;
+  font-size: 12px;
+  box-shadow: 0 6px 18px #17274418;
+  z-index: 50;
+}
+.missionPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border-radius: 999px;
+  background: #eaf2ff;
+  border: 1px solid #bfdbfe;
+  color: #1455bb;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.missionPill button {
+  border: 0;
+  background: transparent;
+  color: #1455bb;
+  padding: 2px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+.missionPill button:hover {
+  background: #dbeafe;
+}
 
 /* Main workspace layout */
 .body {
@@ -1081,6 +1130,39 @@ main {
   bottom: 2px;
   min-width: 3px;
   border-radius: 3px;
+}
+.brainLane > div {
+  background: #eef4ff;
+  overflow: visible;
+}
+.decisionDot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 1.5px solid #ffffff;
+  border-radius: 2px;
+  background: #1763dc;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.decisionDot:hover,
+.decisionDot.active {
+  background: #d97706;
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
+  z-index: 2;
+}
+.decisionDetail {
+  margin: -2px 0 10px 80px;
+  padding: 5px 10px;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  background: #f8fbff;
+  font-size: 12px;
+  color: #334155;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Footer */

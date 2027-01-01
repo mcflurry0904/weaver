@@ -11,6 +11,7 @@ from ..macros.engine import Conflict
 from ..macros.models import MacroGoal, MacroRun
 from ..models import Contract, ControlMode, ExecutionMode, SlotSnapshot, TargetKind
 from ..runtime.orchestrator import MultiSlotOrchestrator
+from .brain import brain_routes
 from .cloths import cloth_routes
 from .sentry import sentry_routes
 
@@ -45,6 +46,7 @@ class Stop(Contract):
 
 
 def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
+    brain_routes(app, rt)
     cloth_routes(app, rt)
     sentry_routes(app, rt)
     root = "/api/v1/racks/{rack_id}"

@@ -200,6 +200,27 @@ class Demo(Matrix):
     async def rest(self, req):
         path = req.match_info["path"]
         trace = req.headers["X-Loom-Trace-Id"]
+        if path == "cameras":
+            size = (960, 540) if self.cfg.hand else (360, 800)
+            return web.json_response(
+                dict(
+                    trace_id=trace,
+                    cameras=[
+                        dict(
+                            cam_id=name,
+                            role=role,
+                            resolution=res,
+                            snapshot_url=self.cfg.gateway_url
+                            + f"/api/cameras/{name}/snapshot.jpg",
+                            mjpeg_url=self.cfg.gateway_url + f"/api/cameras/{name}/stream.mjpg",
+                        )
+                        for name, role, res in [
+                            ("hand", "eye_in_hand", size),
+                            ("sentry", "overhead_sentry", (1200, 1200)),
+                        ]
+                    ],
+                )
+            )
         if path == "estop":
             reason = (await req.json())["reason"]
             self.alarmed = True
@@ -239,6 +260,61 @@ class Demo(Matrix):
                     ts_ms=now_ms(),
                 )
             )
+
+    async def mock_llm(self, req):
+        body = await req.json()
+        user_text = ""
+        for msg in body.get("messages", []):
+            if msg.get("role") == "user":
+                content = msg.get("content", "")
+                user_text = content if isinstance(content, str) else str(content)
+        sys_text = ""
+        for msg in body.get("messages", []):
+            if msg.get("role") == "system":
+                content = msg.get("content", "")
+                sys_text = content if isinstance(content, str) else str(content)
+        if "指令解析器" in sys_text:
+            payload = {
+                "kind": "mission",
+                "mission": {
+                    "title": "全柜影子值守",
+                    "slots": KEYS[:2],
+                    "duration_min": 30,
+                    "allowed_cloths": ["target_grid"],
+                    "max_arena_score": 85,
+                    "notes": "仅观察记录",
+                    "summary": "全柜影子值守 · 30 分钟",
+                },
+            }
+        else:
+            payload = {
+                "summary": "状态稳定，持续记录",
+                "decisions": [
+                    {
+                        "kind": "observe",
+                        "slot_id": KEYS[0],
+                        "action": "记录槽位状态",
+                        "reason": "电量与温度处于正常区间，无异常漂移",
+                    }
+                ],
+            }
+        return web.json_response(
+            {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(payload, ensure_ascii=False),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36},
+            }
+        )
 
     async def telemetry(self):
         i = 0
@@ -280,6 +356,24 @@ async def exercise(gw, folder):
         frame_timeout_s=10,
         max_age_ms=2000,
         poll_ms=5,
+        llm=dict(
+            providers=dict(
+                stub=dict(
+                    protocol="openai_compatible",
+                    base_url=gw.url + "/v1",
+                    api_key_env=None,
+                )
+            ),
+            models=dict(
+                stub=dict(
+                    provider="stub",
+                    model="stub-shadow",
+                    capabilities=dict(vision=False, tools=True, structured_output="json_object"),
+                )
+            ),
+            routing=dict(router=["stub"], planner=["stub"], vision=[]),
+        ),
+        brain=dict(debounce_s=0.5, heartbeat_s=120.0, min_interval_s=0.0, max_decisions_per_tick=3),
     )
     config_file = folder / "ui.json"
     config_file.write_text(cfg.model_dump_json(), encoding="utf8")
@@ -381,6 +475,7 @@ async def main():
     app.router.add_route("*", BASE + "/{path:.*}", gw.rest)
     app.router.add_get("/api/cameras/{name}/snapshot.jpg", gw.snapshot)
     app.router.add_get("/api/cameras/{name}/stream.mjpg", gw.mjpeg)
+    app.router.add_post("/v1/chat/completions", gw.mock_llm)
     async with TestServer(app) as server:
         gw.url = str(server.make_url("/")).rstrip("/")
         with tempfile.TemporaryDirectory(dir=ROOT / "artifacts") as folder:

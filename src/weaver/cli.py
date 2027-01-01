@@ -112,9 +112,21 @@ def main() -> None:
         elif args.command == "serve":
             app = create_app(config)
             if args.open:
-                ConsoleServer(uvicorn.Config(app, host=config.api.host, port=config.api.port)).run()
+                ConsoleServer(
+                    uvicorn.Config(
+                        app,
+                        host=config.api.host,
+                        port=config.api.port,
+                        timeout_graceful_shutdown=2,
+                    )
+                ).run()
             else:
-                uvicorn.run(app, host=config.api.host, port=config.api.port)
+                uvicorn.run(
+                    app,
+                    host=config.api.host,
+                    port=config.api.port,
+                    timeout_graceful_shutdown=2,
+                )
         elif args.command in admin:
             url = f"http://{config.api.host}:{config.api.port}/api/v1/racks/{config.rack_id}"
             if getattr(args, "slot", None):

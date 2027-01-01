@@ -229,6 +229,23 @@ def test_cli_ops(args, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["weaver", *args])
     main()
     assert len(calls) == 1
+    if args[0] == "serve":
+        assert calls[0]["timeout_graceful_shutdown"] == 2
+
+
+async def test_event_hub_close_wakes_listeners():
+    import asyncio
+
+    from weaver.runtime.events import EventHub
+
+    hub = EventHub("rack_01")
+    q: asyncio.Queue[str] = asyncio.Queue(4)
+    q.put_nowait("stale")
+    hub.listeners[q] = None
+    hub.close()
+    assert not hub.listeners
+    assert q.get_nowait() == ""
+    assert q.empty()
 
 
 async def test_console_scope_and_queue(admin):

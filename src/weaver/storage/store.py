@@ -342,12 +342,21 @@ class StateStore:
             ),
         )
 
-    async def brain_decisions(self, rack: str, limit: int = 100) -> list[dict[str, Any]]:
-        rows = await self._conn().execute_fetchall(
-            """SELECT id,ts_ms,rack_id,slot_id,mission_id,kind,action,reason,shadow,data
-            FROM brain_decisions WHERE rack_id=? ORDER BY id DESC LIMIT ?""",
-            (rack, limit),
-        )
+    async def brain_decisions(
+        self, rack: str, limit: int = 100, *, since_ms: int | None = None
+    ) -> list[dict[str, Any]]:
+        if since_ms is not None:
+            rows = await self._conn().execute_fetchall(
+                """SELECT id,ts_ms,rack_id,slot_id,mission_id,kind,action,reason,shadow,data
+                FROM brain_decisions WHERE rack_id=? AND ts_ms>=? ORDER BY id DESC LIMIT ?""",
+                (rack, since_ms, limit),
+            )
+        else:
+            rows = await self._conn().execute_fetchall(
+                """SELECT id,ts_ms,rack_id,slot_id,mission_id,kind,action,reason,shadow,data
+                FROM brain_decisions WHERE rack_id=? ORDER BY id DESC LIMIT ?""",
+                (rack, limit),
+            )
         return [
             {
                 "id": r[0],

@@ -17,7 +17,7 @@ const page = await browser.newPage({
   reducedMotion: "reduce",
   locale: "zh-CN",
 });
-const output = "../artifacts/p1_baseline";
+const output = "../artifacts/p2_baseline";
 await mkdir(output, { recursive: true });
 const errors = [];
 function watchErrors(target) {
@@ -154,7 +154,7 @@ const assertCleanUI = async () => {
   const text = await page.locator("body").innerText();
   assert.doesNotMatch(
     text,
-    /\b(AI|Agent|HITL|Eval)\b|✨|置信度|loom-arena|评测让路/i,
+    /\b(AI|Agent|HITL|Eval)\b|✨|置信度|让我|loom-arena|评测让路/i,
     `Forbidden text found: ${text}`,
   );
   assert.equal(await page.locator(".bot").count(), 0);
@@ -359,6 +359,47 @@ try {
   await portrait(page.getByAltText("操作后"), item.after_url);
   await action(id("unmount-cloth"), slot + "/mount-cloth", "DELETE");
   assert.equal((await get(slot)).target_kind, "web_mock");
+
+  // P2：自然语言解析 -> 就地一行 Mission 确认 -> 顶栏胶囊 -> 影子决策泳道 -> 停止 Mission
+  await id("command-input").click();
+  await id("command-input").fill("让 phone_01 和 phone_02 影子值守30分钟");
+  const parseResp = page.waitForResponse(
+    (r) => r.url() === url + root + "/brain/parse" && r.request().method() === "POST",
+  );
+  await id("command-parse-btn").click();
+  const parsed = await parseResp;
+  assert.equal(parsed.status(), 200);
+  await id("mission-inline-confirm").waitFor();
+  await assertCleanUI();
+  await shot("01_mission_inline");
+  const missionRes = await action(id("mission-confirm-btn"), root + "/missions");
+  assert.equal(missionRes.status, "ACTIVE");
+  await id("mission-pill").waitFor();
+  await assertNoScrollbars("1600x980 mission active");
+  await assertCleanUI();
+  await shot("02_mission_active");
+
+  // 触发一次影子评估，随后在多机时间泳道查看影子决策标记
+  const tickRes = await page.request.post(url + root + "/brain/tick", {
+    data: { force: true, trigger: "e2e" },
+  });
+  assert(tickRes.ok());
+  await btn("多机时间泳道").click();
+  await id("brain-swimlane-row").waitFor();
+  await id("brain-decision-marker").last().waitFor();
+  await id("brain-decision-marker").last().click();
+  await id("decision-detail").waitFor();
+  await assertCleanUI();
+  await shot("03_swimlane_brain");
+  await page.keyboard.press("Escape");
+
+  // 停止 Mission，顶栏恢复 P1 形态
+  const stopRes = await action(
+    id("mission-stop-btn"),
+    root + "/missions/" + missionRes.mission_id + "/stop",
+  );
+  assert.equal(stopRes.status, "STOPPED");
+  await id("mission-pill").waitFor({ state: "hidden" });
 
   // 顶栏唯一命令栏：搜索技能 -> 就地一行确认 -> 截图 -> 确认入队 -> 取消
   await id("command-input").click();

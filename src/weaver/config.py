@@ -158,6 +158,13 @@ class LLMConfig(Contract):
         return self
 
 
+class BrainConfig(Contract):
+    debounce_s: PositiveFloat = 1.5
+    heartbeat_s: PositiveFloat = 45.0
+    min_interval_s: float = Field(default=5.0, ge=0.0)
+    max_decisions_per_tick: PositiveInt = Field(default=3, le=5)
+
+
 class WeaverConfig(Contract):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     power_thermal: PowerConfig = Field(default_factory=PowerConfig)
@@ -165,6 +172,7 @@ class WeaverConfig(Contract):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    brain: BrainConfig = Field(default_factory=BrainConfig)
     gateway_url: str = "http://127.0.0.1:8760"
     rack_id: str = Field(default="rack_01", pattern=r"^[\w-]+$")
     slot_id: str = Field(default="phone_01", pattern=r"^[\w-]+$")

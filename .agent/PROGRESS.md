@@ -90,3 +90,12 @@
 - [x] **断流白屏闪烁**：`SentryMonitor` 在线宽限由 2.5s 放宽至 6s；`<LiveVideo />` 常驻 `<canvas>` 保留末帧，断流/重连/离线时叠加半透明 Loading 胶囊 + 中文状态 + 重试按钮，带 4.5s 看门狗与退避重连，切源时清画布防止旧帧残留。
 - [x] **“眼在手上”画质模糊**：单槽视口新增 `手眼流`（直连 `eye_in_hand`）；`loom-workspace/scripts/config.py` 将虚拟 `hand` 相机升级为 `1920×1080`、无头默认帧率调至 `6 FPS`（`LOOM_VIRTUAL_CAMERA_FPS` 可覆盖）；`rectify()` 改用 `cv2.INTER_CUBIC`，单槽裁切宽度由 240/280 升至 `360`（JPEG 质量 90）。
 - [x] 复验：`ruff`、`mypy`（52 文件）、`pytest` 226 项、`loom-workspace` 59 项（81 subtests）、前端 `typecheck`/`build`/Playwright E2E（含快速切槽、切布挂载、`page.reload()` 不卡死）全部通过。
+
+## P2：影子大脑 + 自然语言 Mission/Macro + 浸泡脚本（2027-01-01）
+- [x] 后端只读影子大脑 `src/weaver/brain/{__init__,models,observer,parser,shadow}.py` 与 API `src/weaver/api/brain.py` 接入完成：`EventHub.hooks` 支持零浏览器监听，`RackObserver` 摘要去抖，`CommandParser` 无正则回退（503/422），`ShadowBrain` 全程 `shadow=True` 写库且零控制写入，支持 Mission 启停与重启恢复。
+- [x] 工作区配置 `loom-workspace/scripts/config.py` 支持仅把 `WEAVER_LLM_BASE_URL`/`WEAVER_LLM_MODEL`/`WEAVER_LLM_API_KEY_ENV` 等非敏感引用写入 `.runtime/weaver.yaml`（不落盘密钥）。
+- [x] 前端收敛 UI 接入完成：`CommandBar` 自然语言解析 + 就地一行 Mission 确认，顶栏仅在存在 `ACTIVE` Mission 时显示单个紧凑胶囊，`Swimlane` 抽屉新增顶部 `影子决策` 行并支持点击查看单行运维详情（按时间升序渲染并让最新标记置顶）。
+- [x] 新增 `tests/test_shadow_brain.py` 与 `scripts/p2_shadow_soak.py`；修复 `scripts/verify_ui_v2.py` 的 `cameras.mjpeg_url` 占位符及 `VideoHub` URL 协议校验；修复 `CommandParser` / `ShadowBrain` 提示词缺显式 JSON 骨架导致 `json_object` 模式返回扁平字段的问题。
+- [x] 验收全绿：`ruff`、`mypy`（58 文件）、两组 `validate-config`、`pytest` 232 项（总覆盖率 91%）、`loom-workspace` 59 项（81 subtests）、前端 `typecheck`/`build`/Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、1600×980 与 1440×900 零滚动条、禁词 0）。
+- [x] 双模型实证通过：火山方舟（`doubao-seed-2-1-lite-260915`，Macro 1476.5ms / Mission 1517.8ms / Shadow Tick 2233.7ms，`all_shadow=true`）与 Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`，OpenAI 兼容服务，`exit code 0`）；Colab 会话已销毁且 `colab sessions` 为空。
+- [ ] 待用户审阅 P2 截图与验收结果，决定是否启动 2 小时 `dev` 浸泡验证并签收提交（未启动 P3、未提交代码）。
