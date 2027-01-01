@@ -194,3 +194,156 @@ async def test_closed_loop_tuning_keep_auto_rollback_and_manual_rollback(tmp_pat
                 assert len(exps) == 2
         finally:
             await rt.store.close()
+
+
+async def test_arena_client_full_contract_and_wait_job() -> None:
+    import pytest
+
+    from weaver.clients.arena import ArenaClient
+
+    polls = 0
+    mode = "ok"
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        path = req.url.path
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if path == "/api/v1/console/library":
+            return httpx.Response(200, json={"default": "run_base"})
+        if path == "/api/v1/console/jobs" and req.method == "POST":
+            return httpx.Response(202, json={"id": "job_1", "phase": "preparing", "busy": True})
+        if path == "/api/v1/console/jobs" and req.method == "GET":
+            polls += 1
+            if mode == "fail":
+                return httpx.Response(
+                    200, json={"id": "job_1", "phase": "failed", "busy": False, "error": "boom"}
+                )
+            if mode == "timeout":
+                return httpx.Response(
+                    200, json={"id": "job_1", "phase": "running", "busy": True}
+                )
+            if polls < 2:
+                return httpx.Response(
+                    200, json={"id": "job_1", "phase": "running", "busy": True}
+                )
+            return httpx.Response(
+                200, json={"id": "job_1", "phase": "done", "busy": False, "candidate": "cand_1"}
+            )
+        if path == "/api/v1/console/jobs/job_1/stop":
+            return httpx.Response(200, json={})
+        if path == "/api/v1/console/report.json":
+            return httpx.Response(200, json={"total_score": 18.0, "verdict": "PASS"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = ArenaClient("http://arena.test", http)
+        assert (await client.health())["status"] == "ok"
+        assert (await client.library())["default"] == "run_base"
+        job = await client.start_capture(
+            baseline="run_base", duration_s=10, weaver_port=8790, name="cap"
+        )
+        assert job["id"] == "job_1"
+        done = await client.wait_job("job_1", timeout_s=5.0, poll_s=0.01)
+        assert done["candidate"] == "cand_1"
+        await client.stop_job("job_1")
+        rep = await client.report_json("cand_1", "run_base")
+        assert rep["total_score"] == 18.0
+
+        mode = "fail"
+        with pytest.raises(RuntimeError, match="boom"):
+            await client.wait_job("job_1", timeout_s=1.0, poll_s=0.01)
+
+        mode = "timeout"
+        with pytest.raises(TimeoutError):
+            await client.wait_job("job_1", timeout_s=0.03, poll_s=0.01)
+
+
+async def test_autopilot_recommend_tune_and_cooldown(tmp_path: Path) -> None:
+    from weaver.clients.llm import LLMResponse
+
+    polls = 0
+
+    async def library(_req: web.Request) -> web.Response:
+        return web.json_response({"default": "run_base"})
+
+    async def start_job(_req: web.Request) -> web.Response:
+        return web.json_response({"id": "job_tune", "phase": "preparing", "busy": True}, status=202)
+
+    async def get_job(_req: web.Request) -> web.Response:
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            return web.json_response({"id": "job_tune", "phase": "running", "busy": True})
+        return web.json_response(
+            {"id": "job_tune", "phase": "done", "busy": False, "candidate": "cand_auto"}
+        )
+
+    async def report_json(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {"total_score": 25.0, "verdict": "PASS", "weights": {}, "layers": {}}
+        )
+
+    app_arena = web.Application()
+    app_arena.router.add_get("/api/v1/console/library", library)
+    app_arena.router.add_post("/api/v1/console/jobs", start_job)
+    app_arena.router.add_get("/api/v1/console/jobs", get_job)
+    app_arena.router.add_get("/api/v1/console/report.json", report_json)
+
+    async with TestServer(app_arena) as server:
+        arena_url = str(server.make_url("/")).rstrip("/")
+        cfg = WeaverConfig(
+            storage={"path": tmp_path / "weaver.db"},
+            arena_url=arena_url,
+            llm=LLMConfig(
+                providers={"mock": LLMProviderConfig(protocol="mock")},
+                models={
+                    "m": LLMModelConfig(
+                        provider="mock",
+                        model="mock-tuner",
+                        capabilities=LLMCapabilities(
+                            vision=False, tools=True, structured_output="json_object"
+                        ),
+                    )
+                },
+                routing=LLMRoutingConfig(router=["m"], planner=["m"], vision=[]),
+            ),
+        )
+        rt = MultiSlotOrchestrator(cfg)
+        rt.slots["phone_01"] = SlotStateMachine(SlotSnapshot(slot_id="phone_01"))
+        rt.connected = True
+        rt.power_checked = True
+        rt.arb.freeze(False)
+        rt.set_run_mode("autopilot")
+        rt.llm.mock_handler = lambda _a, _m, _r: LLMResponse(
+            parsed_json={
+                "summary": "风险分偏高，触发闭环调优",
+                "decisions": [
+                    {
+                        "kind": "recommend_tune",
+                        "slot_id": None,
+                        "action": "执行参数调优",
+                        "reason": "risk score high",
+                        "params": {"patch": {"burst_min": 3, "burst_max": 5}, "baseline_score": 45.0, "duration_s": 5},
+                    }
+                ],
+            }
+        )
+        await rt.store.open()
+        try:
+            # Override poll_s via apply_direct & run_experiment
+            direct = await rt.tuner.apply_direct({"burst_min": 5, "burst_max": 8}, rationale="手动微调")
+            assert direct["status"] == "APPLIED"
+            assert rt.cfg.scheduler.burst_min == 5
+
+            out1 = await rt.brain.evaluate_once(trigger="tune1", force=True)
+            assert out1["actions_taken"] == 1
+            assert out1["decisions"][0]["shadow"] is False
+            assert out1["decisions"][0]["data"]["tune_status"] == "KEPT"
+
+            # Second tick inside cooldown must skip
+            out2 = await rt.brain.evaluate_once(trigger="tune2", force=True)
+            assert out2["actions_taken"] == 0
+            assert out2["decisions"][0]["data"]["skipped_reason"] == "tune_cooldown"
+        finally:
+            await rt.store.close()

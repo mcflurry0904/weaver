@@ -301,3 +301,319 @@ async def test_tier1_executor_rejects_high_risk_kinds(tmp_path: Path, bad_kind: 
         assert ok is False
     finally:
         await rt.store.close()
+
+
+async def test_inspect_then_decide_two_step_loop(tmp_path: Path) -> None:
+    rt = _make_rt(tmp_path, _llm_cfg(vision=True))
+    rt.set_run_mode("autopilot")
+    turn = 0
+
+    def handler(_alias: str, _model: Any, req: LLMRequest) -> LLMResponse:
+        nonlocal turn
+        if req.has_images():
+            return LLMResponse(text="phone_01 画面正常，电量偏低")
+        turn += 1
+        if turn == 1:
+            return LLMResponse(
+                parsed_json={
+                    "summary": "先检查 phone_01 画面",
+                    "decisions": [
+                        {
+                            "kind": "inspect_slot",
+                            "slot_id": "phone_01",
+                            "action": "巡检 phone_01",
+                            "reason": "核对画面状态",
+                        }
+                    ],
+                }
+            )
+        return LLMResponse(
+            parsed_json={
+                "summary": "巡检后暂停 phone_01",
+                "decisions": [
+                    {
+                        "kind": "recommend_pause",
+                        "slot_id": "phone_01",
+                        "action": "暂停 phone_01",
+                        "reason": "巡检确认需暂停",
+                    }
+                ],
+            }
+        )
+
+    rt.llm.mock_handler = handler
+    await rt.store.open()
+    try:
+        out = await rt.brain.evaluate_once(trigger="two_step", force=True)
+        assert out["inspect_rounds"] == 1
+        assert turn == 2
+        assert rt.slots["phone_01"].data.paused is True
+        assert out["decisions"][0]["shadow"] is False
+        assert out["decisions"][0]["data"]["inspect_observations"]
+    finally:
+        await rt.store.close()
+
+
+async def test_executor_tier1_macro_charge_recalibrate_and_bounds(tmp_path: Path) -> None:
+    rt = _make_rt(tmp_path, _llm_cfg(vision=True))
+    await rt.store.open()
+    try:
+        from weaver.brain.models import Mission, ShadowDecisionItem
+        from weaver.clients.camera import now_ms
+
+        ts = now_ms()
+        mission = Mission(
+            mission_id="ms_bound",
+            rack_id=rt.rack,
+            status="ACTIVE",
+            created_ms=ts,
+            updated_ms=ts,
+            expires_ms=ts + 600_000,
+            spec=MissionSpec(title="边界", slots=["phone_01"], duration_min=10),
+        )
+        # Out-of-bounds slot rejected
+        ok, note, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_pause", slot_id="phone_02", action="p", reason="r"),
+            mission,
+        )
+        assert ok is False and "Mission" in note
+
+        # Not ready rejected
+        rt.connected = False
+        ok, _, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_pause", slot_id="phone_01", action="p", reason="r"),
+            None,
+        )
+        assert ok is False
+        rt.connected = True
+
+        # recommend_macro missing skill & unavailable skill & success
+        ok, _, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_macro", slot_id="phone_01", action="m", reason="r"),
+            mission,
+        )
+        assert ok is False
+        ok, _, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_macro",
+                slot_id="phone_01",
+                action="m",
+                reason="r",
+                params={"skill": "unknown_skill"},
+            ),
+            mission,
+        )
+        assert ok is False
+        ok, _, meta = await rt.executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_macro",
+                slot_id="phone_01",
+                action="m",
+                reason="r",
+                params={"skill": "target_burst", "params": {"count": 1}},
+            ),
+            mission,
+        )
+        assert ok is True and "run_id" in meta
+
+        # recommend_recalibrate busy skip -> clear queue -> success
+        ok, _, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_recalibrate", slot_id="phone_01", action="rc", reason="r"),
+            mission,
+        )
+        assert ok is False
+        rt.macros.queue.clear()
+        ok, _, meta2 = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_recalibrate", slot_id="phone_01", action="rc", reason="r"),
+            mission,
+        )
+        assert ok is True and "run_id" in meta2
+
+        # recommend_charge success & PowerControlError degradation
+        async def fake_power(slot_id: str, mode: Any) -> dict[str, Any]:
+            if slot_id == "phone_02":
+                from weaver.runtime.orchestrator import PowerControlError
+
+                raise PowerControlError(409, "温度过高")
+            return {"slot_id": slot_id, "power_mode": mode.value}
+
+        rt.set_slot_power_mode = fake_power  # type: ignore[method-assign]
+        ok, _, pmeta = await rt.executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_charge",
+                slot_id="phone_01",
+                action="c",
+                reason="r",
+                params={"power_mode": "auto"},
+            ),
+            None,
+        )
+        assert ok is True and pmeta["power_mode"] == "auto"
+        ok, note, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(
+                kind="recommend_charge", slot_id="phone_02", action="c", reason="r"
+            ),
+            None,
+        )
+        assert ok is False and "温度" in note
+    finally:
+        await rt.store.close()
+
+
+async def test_executor_proposals_mount_unmount_stop_and_errors(tmp_path: Path, monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    from weaver.cloths import proxy
+    from weaver.cloths.models import Cloth, ProviderRegistration
+
+    rt = _make_rt(tmp_path, _llm_cfg(vision=True))
+    await rt.store.open()
+    try:
+        # Unknown proposal kind
+        with pytest.raises(ValueError):
+            await rt.executor.execute_proposal({"kind": "nope", "slot_id": "phone_01", "data": {}})
+
+        # stop_mission with no active mission
+        with pytest.raises(ValueError):
+            await rt.executor.execute_proposal({"kind": "stop_mission", "slot_id": None, "data": {}})
+
+        # stop_mission active
+        m = await rt.brain.start_mission(MissionSpec(title="t", slots=["phone_01"], duration_min=10))
+        res_stop = await rt.executor.execute_proposal(
+            {"kind": "stop_mission", "slot_id": None, "data": {"mission_id": m.mission_id}}
+        )
+        assert res_stop["status"] == "STOPPED"
+
+        # resume_slot while switching fails
+        rt.switching.add("phone_01")
+        with pytest.raises(RuntimeError):
+            await rt.executor.execute_proposal({"kind": "resume_slot", "slot_id": "phone_01", "data": {}})
+        rt.switching.clear()
+
+        # mount_cloth offline provider
+        with pytest.raises(ValueError):
+            await rt.executor.execute_proposal(
+                {
+                    "kind": "mount_cloth",
+                    "slot_id": "phone_01",
+                    "data": {"provider_id": "offline", "cloth_id": "demo"},
+                }
+            )
+
+        # Register provider and mock proxy mount/unmount
+        rt.cloths.register(
+            ProviderRegistration(
+                provider_id="mc_test",
+                name="MC",
+                base_url="http://127.0.0.1:9999",
+                ttl_sec=30,
+                slot_bindings=["phone_01"],
+                cloths=[Cloth(cloth_id="demo", label="Demo", routes=["r1"], default_route="r1", skills=[])],
+            )
+        )
+
+        async def fake_mount(provider: Any, slot_id: str, choice: Any) -> Any:
+            return SimpleNamespace(slot_id=slot_id, cloth_id=choice.cloth_id, route=choice.route or "r1", seed=1, params={})
+
+        async def fake_unmount_ok(provider: Any, slot_id: str) -> bool:
+            return True
+
+        async def fake_unmount_fail(provider: Any, slot_id: str) -> bool:
+            return False
+
+        monkeypatch.setattr(proxy, "mount", fake_mount)
+        monkeypatch.setattr(proxy, "unmount", fake_unmount_ok)
+
+        res_m = await rt.executor.execute_proposal(
+            {
+                "kind": "mount_cloth",
+                "slot_id": "phone_01",
+                "data": {"provider_id": "mc_test", "cloth_id": "demo", "route": "r1"},
+            }
+        )
+        assert res_m["cloth_id"] == "demo"
+        assert rt.slots["phone_01"].data.target_kind == "magic_cloth"
+
+        res_u = await rt.executor.execute_proposal(
+            {"kind": "unmount_cloth", "slot_id": "phone_01", "data": {}}
+        )
+        assert res_u["confirmed"] is True
+        assert rt.slots["phone_01"].data.target_kind == "web_mock"
+
+        # Unconfirmed unmount pauses slot
+        await rt.executor.execute_proposal(
+            {
+                "kind": "mount_cloth",
+                "slot_id": "phone_01",
+                "data": {"provider_id": "mc_test", "cloth_id": "demo", "route": "r1"},
+            }
+        )
+        monkeypatch.setattr(proxy, "unmount", fake_unmount_fail)
+        res_u2 = await rt.executor.execute_proposal(
+            {"kind": "unmount_cloth", "slot_id": "phone_01", "data": {}}
+        )
+        assert res_u2["confirmed"] is False
+        assert rt.slots["phone_01"].data.paused is True
+
+        # Mount HTTP error pauses slot
+        async def bad_mount(provider: Any, slot_id: str, choice: Any) -> Any:
+            raise httpx.ConnectError("boom")
+
+        monkeypatch.setattr(proxy, "mount", bad_mount)
+        with pytest.raises(RuntimeError):
+            await rt.executor.execute_proposal(
+                {
+                    "kind": "mount_cloth",
+                    "slot_id": "phone_01",
+                    "data": {"provider_id": "mc_test", "cloth_id": "demo", "route": "r1"},
+                }
+            )
+    finally:
+        await rt.store.close()
+
+
+async def test_executor_review_error_branches_and_inspect_with_overlay(tmp_path: Path) -> None:
+    from weaver.clients.llm import LLMNotConfiguredError
+    from weaver.macros.engine import Conflict
+    from weaver.macros.models import MacroGoal
+
+    rt = _make_rt(tmp_path, _llm_cfg(vision=False))
+    await rt.store.open()
+    try:
+        run = await rt.macros.enqueue(
+            rt.slots["phone_01"].data,
+            MacroGoal(skill="target_burst", params={"count": 1}),
+            "step_by_step",
+        )
+        # Not awaiting approval -> Conflict
+        with pytest.raises(Conflict):
+            await rt.executor.review_macro_step(run.run_id, rt.llm)
+
+        # Awaiting approval, no vision model -> LLMNotConfiguredError
+        run.transition("AWAITING_APPROVAL")
+        await rt.macros.save(run)
+        with pytest.raises(LLMNotConfiguredError):
+            await rt.executor.review_macro_step(run.run_id, rt.llm)
+
+        # Enable vision model, no image -> ValueError
+        rt.llm.config = _llm_cfg(vision=True)
+        with pytest.raises(ValueError, match="无可用预览图像"):
+            await rt.executor.review_macro_step(run.run_id, rt.llm)
+
+        # Seed latest_overlay PNG and verify inspect_slot uses vision=True
+        trace = "tr_" + "b" * 24
+        img_dir = rt.cfg.artifacts / trace
+        img_dir.mkdir(parents=True, exist_ok=True)
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+            b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        (img_dir / "1-overlay.png").write_bytes(png_bytes)
+        await rt.store.log(rt.rack, "phone_01", trace, "snapshot", file="1-overlay.png", stage="overlay")
+        rt.llm.mock_handler = lambda _a, _m, _r: LLMResponse(text="phone_01 叠图清晰")
+        insp = await rt.executor.inspect_slot("phone_01", rt.llm)
+        assert insp.vision_used is True
+        assert insp.frame_source == "latest_overlay"
+    finally:
+        await rt.store.close()

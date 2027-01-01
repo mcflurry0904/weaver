@@ -72,10 +72,22 @@ class ArenaClient:
         deadline = time.monotonic() + timeout_s
         while True:
             job = await self.job_status()
-            if job.get("id") == job_id and job.get("status") != "running":
+            phase = str(job.get("phase") or "")
+            status = str(job.get("status") or "")
+            same = not job_id or job.get("id") == job_id
+            if same and phase in {"done", "failed"}:
+                if phase == "failed" or job.get("error"):
+                    raise RuntimeError(str(job.get("error") or "arena job failed"))
                 return job
-            if not job.get("busy") and job.get("status") != "running":
+            if same and status in {"done", "failed", "completed", "error"}:
+                if status in {"failed", "error"} or job.get("error"):
+                    raise RuntimeError(str(job.get("error") or "arena job failed"))
                 return job
+            if not job.get("busy") and phase not in {"preparing", "running", "grading"}:
+                if job.get("error"):
+                    raise RuntimeError(str(job.get("error")))
+                if same and job.get("candidate"):
+                    return job
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Arena job {job_id} timed out")
             await asyncio.sleep(poll_s)

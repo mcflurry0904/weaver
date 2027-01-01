@@ -166,6 +166,8 @@ class BrainConfig(Contract):
     max_decisions_per_tick: PositiveInt = Field(default=3, le=5)
     max_actions_per_tick: PositiveInt = Field(default=2, le=5)
     human_yield_s: float = Field(default=60.0, ge=0.0)
+    auto_tune_cooldown_s: float = Field(default=600.0, ge=0.0)
+    max_inspect_rounds: int = Field(default=1, ge=0, le=2)
 
 
 class WeaverConfig(Contract):

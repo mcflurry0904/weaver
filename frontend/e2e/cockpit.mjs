@@ -366,13 +366,13 @@ try {
   await action(id("unmount-cloth"), slot + "/mount-cloth", "DELETE");
   assert.equal((await get(slot)).target_kind, "web_mock");
 
-  // P2：自然语言解析 -> 就地一行 Mission 确认 -> 顶栏胶囊 -> 影子决策泳道 -> 停止 Mission
+  // P2：自然语言解析（直接按 Enter 触发） -> 就地一行 Mission 确认 -> 顶栏胶囊 -> 影子决策泳道 -> 停止 Mission
   await id("command-input").click();
   await id("command-input").fill("让 phone_01 和 phone_02 影子值守30分钟");
   const parseResp = page.waitForResponse(
     (r) => r.url() === url + root + "/brain/parse" && r.request().method() === "POST",
   );
-  await id("command-parse-btn").click();
+  await id("command-input").press("Enter");
   const parsed = await parseResp;
   assert.equal(parsed.status(), 200);
   await id("mission-inline-confirm").waitFor();

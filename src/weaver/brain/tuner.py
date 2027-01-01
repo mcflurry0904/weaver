@@ -5,6 +5,8 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from ..clients.arena import ArenaClient
 from ..clients.llm import LLMMessage, LLMRequest
 from ..config import SchedulerConfig
@@ -257,15 +259,27 @@ class TuningController:
 
         cand_id = candidate_run_id
         if not cand_id:
-            job = await arena.start_capture(
-                baseline=base_id,
-                duration_s=duration_s,
-                weaver_port=self._rt.cfg.api.port,
-                name=f"weaver_tune_{uuid.uuid4().hex[:6]}",
-            )
-            job_id = str(job.get("id") or "")
-            finished = await arena.wait_job(job_id, timeout_s=max(30.0, duration_s + 45.0))
-            cand_id = str(finished.get("candidate") or "")
+            try:
+                job = await arena.start_capture(
+                    baseline=base_id,
+                    duration_s=duration_s,
+                    weaver_port=self._rt.cfg.api.port,
+                    name=f"weaver_tune_{uuid.uuid4().hex[:6]}",
+                )
+                job_id = str(job.get("id") or "")
+                finished = await arena.wait_job(job_id, timeout_s=max(30.0, duration_s + 45.0))
+                cand_id = str(finished.get("candidate") or "")
+            except Exception as exc:
+                self.apply_scheduler_config(before_cfg)
+                detail = ""
+                if isinstance(exc, httpx.HTTPStatusError):
+                    try:
+                        detail = str(exc.response.json().get("detail") or "")
+                    except Exception:
+                        detail = exc.response.text[:160]
+                raise RuntimeError(
+                    f"考场采集失败: {detail or exc}"
+                ) from exc
             if not cand_id:
                 self.apply_scheduler_config(before_cfg)
                 raise RuntimeError("考场采集未生成候选卷")

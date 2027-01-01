@@ -115,4 +115,11 @@
 - [x] 前端收敛 UI：仅在 `arena_configured` 时于底栏显示 `闭环调优` 入口与命令栏快捷项，弹窗内展示当前参数、实验记录与一键 `回滚`。
 - [x] 验收全绿：`ruff`、`mypy`（61 文件）、两组 `validate-config`、`pytest` **246 passed**（总覆盖率 **88%**）、`loom-workspace` **60 passed, 81 subtests passed**、前端 `typecheck`/`build`/Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、零滚动条、零禁词）。
 - [x] 火山方舟（`doubao-seed-2-1-lite-260915`）调优建议实证通过（`clamp_notes=[]`、风险分与运维说明合规）；`colab sessions` 为空。
-- [x] P4 验收通过并完成阶段提交（`weaver` 与 `loom-workspace`）。P1→P4 全部交付完毕。
+- [x] P4 验收通过并完成阶段提交（`weaver` `93ceece`，`loom-workspace` `4978a49`）。
+
+## 初心对齐收尾（除 2 小时浸泡外全部补齐，2027-01-01）
+- [x] `ArenaClient.wait_job()` 对齐真实 `loom-arena` 的 `phase`（`done`/`failed`）契约；`tuner.py` 增加 `start_capture` 4xx/异常自动回滚与可读 `RuntimeError`（映射 HTTP 503，不再抛 500）。
+- [x] `ShadowBrain` 新增单轮上限的 2 步 `inspect_slot -> 复核决策` 循环（`max_inspect_rounds=1`）与 `autopilot` 下的 `recommend_tune` 自动调优触发及冷却（`auto_tune_cooldown_s=600`）。
+- [x] `CommandBar` 长自然语言短语支持直接按 `Enter` 触发 `/brain/parse`，短词保持本地快捷匹配。
+- [x] 单测扩充与全量验证：`ruff`、`mypy`（61 文件）、`pytest` 252 项（除已修复导入名的一条外 251 过，修复后 `test_autopilot_brain.py`+`test_arena_tuning.py` 19/19 全过）、`brain/executor.py` 覆盖率 **48% → 92%**、`clients/arena.py` **47% → 89%**、`brain/tuner.py` **71% → 84%**；Playwright E2E（含直接回车自然语言解析）全通。
+- [x] 真实 `exam` 全栈闭环实测通过：`loom.ps1 up -Mode exam` 六服务全 `Ready`，`arena_configured=true`，`loom-arena` `demo` 真实基线/候选卷 → `weaver` 读取真实风险分 `21.523` (`PASS`) → `KEPT` → `rollback` 恢复 `[4, 7]` → 非真人基线采集返回 `503 考场采集失败: 请选择真人录制的标准卷。` 并自动回滚 → `loom.ps1 down` 无超时优雅退出、端口全部释放。

@@ -372,6 +372,16 @@ export function CommandBar({
 
   const groups: CommandItem["group"][] = ["指令模板", "动作", "机位"];
   const selectable = items;
+  const trimmed = query.trim();
+  const isShortLocalMatch =
+    !trimmed ||
+    trimmed.length <= 4 ||
+    selectable.some(
+      (i) =>
+        i.id === "slot-" + trimmed ||
+        i.title.toLowerCase() === trimmed.toLowerCase(),
+    );
+  const preferNaturalLanguage = Boolean(trimmed && (!isShortLocalMatch || !selectable.length));
 
   return (
     <div className="cmdWrap" ref={wrapRef}>
@@ -427,8 +437,8 @@ export function CommandBar({
             void confirmMission();
             return;
           }
-          if (!open || !selectable.length) {
-            if (e.key === "Enter" && query.trim()) {
+          if (!open || preferNaturalLanguage || !selectable.length) {
+            if (e.key === "Enter" && trimmed) {
               e.preventDefault();
               void parseNaturalLanguage();
             }
@@ -636,7 +646,7 @@ export function CommandBar({
           {query.trim() && (
             <button
               type="button"
-              className="cmdItem"
+              className={"cmdItem" + (preferNaturalLanguage ? " active" : "")}
               data-testid="command-parse-option"
               disabled={parsing}
               onClick={() => void parseNaturalLanguage()}
@@ -644,7 +654,13 @@ export function CommandBar({
               <EnterOutlined />
               <b>解析指令：{query.trim()}</b>
               <span className="grow" />
-              <small>{parsing ? "解析中…" : "自然语言"}</small>
+              <small>
+                {parsing
+                  ? "解析中…"
+                  : preferNaturalLanguage
+                    ? "Enter · 自然语言"
+                    : "自然语言"}
+              </small>
             </button>
           )}
           {!selectable.length && !query.trim() && (

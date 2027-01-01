@@ -82,6 +82,7 @@ class MultiSlotOrchestrator:
             cfg.brain,
             self.rack,
             executor=self.executor,
+            tuner=self.tuner,
             mode_getter=lambda: self.run_mode,
         )
         self.hub.hooks.append(self.brain.on_event)

@@ -14,6 +14,7 @@ DecisionKind = Literal[
     "recommend_charge",
     "recommend_pause",
     "recommend_recalibrate",
+    "recommend_tune",
     "recommend_stop_mission",
     "propose_mount_cloth",
     "propose_resume_slot",
