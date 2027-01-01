@@ -231,3 +231,81 @@ async def test_sweep_releases_window_on_error(admin, monkeypatch, exc, code):
     assert (await c.post(SENTRY + "/sweep")).status_code == code
     assert not rt.current and not rt.arb.lock.locked()
     assert rt.arb.frozen == isinstance(exc, Alarm)
+
+
+async def test_mjpeg_stream_and_crop_endpoints(admin, slot):
+    import httpx
+
+    from weaver.api.sentry import _pack_mjpeg, iter_mjpeg_frames
+
+    c, rt = admin
+    rt.connected = False
+    rt.sentry.mjpeg_url = None
+    assert (await c.get(SENTRY + "/stream.mjpg")).status_code == 404
+    assert (await c.get(CROP.replace("sentry-crop.jpg", "stream.mjpg"))).status_code == 404
+    assert (await c.get(SINGLE + "2/stream.mjpg")).status_code == 404
+
+    jpeg1 = cv2.imencode(".jpg", np.full((120, 160, 3), 200, np.uint8))[1].tobytes()
+    jpeg2 = cv2.imencode(".jpg", np.full((120, 160, 3), 80, np.uint8))[1].tobytes()
+    payload = _pack_mjpeg(jpeg1) + _pack_mjpeg(jpeg2)
+
+    async def handle(request):
+        return httpx.Response(200, content=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        frames = [f async for f in iter_mjpeg_frames(http, "http://camera/stream.mjpg")]
+    assert frames == [jpeg1, jpeg2]
+
+
+def test_video_ws_status_frames_and_invalid_target(slot, tmp_path):
+    from fastapi import WebSocketDisconnect
+    from fastapi.testclient import TestClient
+
+    from weaver.api.app import create_app
+    from weaver.config import WeaverConfig
+    from weaver.models import SlotSnapshot
+    from weaver.runtime.orchestrator import MultiSlotOrchestrator
+    from weaver.runtime.sentry import Panorama
+    from weaver.scheduler.fsm import SlotStateMachine
+
+    cfg = WeaverConfig(storage={"path": tmp_path / "ws.db"})
+    rt = MultiSlotOrchestrator(cfg)
+    rt.slots["phone_01"] = SlotStateMachine(SlotSnapshot(slot_id="phone_01"), 3)
+    app = create_app(cfg, rt)
+
+    jpeg = cv2.imencode(".jpg", np.full((180, 180, 3), 210, np.uint8))[1].tobytes()
+    with TestClient(app) as client:
+        # Invalid slot closes with 1008
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/api/v1/racks/rack_01/video/ws?source=slot&slot_id=bad"):
+                pass
+
+        # Valid sentry WS receives initial connecting status and cached frame
+        rt.sentry.views.append(
+            Panorama(
+                1,
+                now_ms(),
+                jpeg,
+                {
+                    "width": 180,
+                    "height": 180,
+                    "slots": [{"slot_id": "phone_01", "quad_px": [[0, 0], [100, 0], [100, 180], [0, 180]]}],
+                },
+                {"phone_01": (1080, 2400)},
+            )
+        )
+        with client.websocket_connect("/api/v1/racks/rack_01/video/ws?source=sentry") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "status" and msg["state"] == "connecting"
+            frame_bytes = ws.receive_bytes()
+            assert frame_bytes.startswith(b"\xff\xd8")
+
+        with client.websocket_connect("/api/v1/racks/rack_01/video/ws?source=slot&slot_id=phone_01") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "status"
+            crop_bytes = ws.receive_bytes()
+            assert crop_bytes.startswith(b"\xff\xd8")
+
+        with client.websocket_connect("/api/v1/racks/rack_01/video/ws?source=hand") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "status" and msg["state"] == "connecting"

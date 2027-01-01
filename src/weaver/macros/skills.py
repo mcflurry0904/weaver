@@ -1,7 +1,6 @@
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import Field
 
@@ -130,37 +129,3 @@ def cloth_steps(skill: Skill, goal: MacroGoal) -> list[MacroStep]:
     for i, step in enumerate(steps, 1):
         step.description = f"{skill.label} · {i}/{len(steps)} · {step.description}"
     return steps
-
-
-class MacroParser(Protocol):
-    """可注入基于 ArkClient 的实现，解析结果仍经过注册表校验。"""
-
-    async def parse(self, text: str) -> MacroGoal: ...
-
-
-class RuleParser:
-    async def parse(self, text: str) -> MacroGoal:
-        text = text.strip()
-        if match := re.fullmatch(r"[对给](.+?)(?:打字)?发送[：:\-\s]+(.+)", text, re.S):
-            return MacroGoal(
-                skill="send_message", params=dict(target=match[1].strip(), text=match[2])
-            )
-        if match := re.fullmatch(r"(?:给)?(.+?)点赞(?:最新动态)?", text):
-            return MacroGoal(skill="like_latest_post", params=dict(target=match[1]))
-        if match := re.fullmatch(r"点赞(.+?)的最新动态", text):
-            return MacroGoal(skill="like_latest_post", params=dict(target=match[1]))
-        if match := re.fullmatch(r"(?:追光)?打地鼠(?:连击)?\s*(\d+)\s*(?:轮|次)?", text):
-            return MacroGoal(skill="play_whack", params={"rounds": int(match[1])})
-        if match := re.fullmatch(r"(?:滑卡片|海报滑滑乐连滑|滑动海报)\s*(\d+)\s*(?:次|张)?", text):
-            return MacroGoal(skill="swipe_cards", params={"count": int(match[1])})
-        if text in {"重标定", "视觉重标定", "重新标定"}:
-            return MacroGoal(skill="recalibrate_slot")
-        if match := re.fullmatch(
-            r"(?:点击|连击|靶心连击|浏览|上滑)\s*(?:靶心|信息流)?\s*(\d+)\s*(?:次|屏)?(?:靶心|并互动)?",
-            text,
-        ):
-            return MacroGoal(
-                skill="feed_browse_engage" if text.startswith(("浏览", "上滑")) else "target_burst",
-                params=dict(count=int(match[1])),
-            )
-        raise ValueError("无法识别指令，请检查格式或选择模板")

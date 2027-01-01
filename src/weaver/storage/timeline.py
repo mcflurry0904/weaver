@@ -100,21 +100,6 @@ async def timeline(
     return items
 
 
-async def history(
-    db: aiosqlite.Connection, rack: str, slot: str, limit: int
-) -> list[dict[str, Any]]:
-    rows = await db.execute_fetchall(
-        """SELECT ts_ms,payload FROM events WHERE rack_id=?
-      AND event='power.telemetry' ORDER BY id DESC LIMIT ?""",
-        (rack, limit),
-    )
-    return [
-        {"ts_ms": ts, **slots[slot]}
-        for ts, p in reversed(list(rows))
-        if slot in (slots := json.loads(p).get("slots", {}))
-    ]
-
-
 async def swimlane(
     db: aiosqlite.Connection, rack: str, since: int, now: int
 ) -> list[dict[str, Any]]:

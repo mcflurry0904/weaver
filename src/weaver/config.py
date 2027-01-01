@@ -1,7 +1,7 @@
 import os
 import re
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -95,12 +95,76 @@ class ApiConfig(Contract):
     port: int = Field(default=8790, ge=1, le=65535)
 
 
+LLMProtocol = Literal["openai_compatible", "anthropic", "gemini", "mock"]
+LLMStructuredOutput = Literal["json_schema", "json_object", "prompt"]
+LLMRole = Literal["router", "planner", "vision"]
+
+
+class LLMCapabilities(Contract):
+    vision: bool = False
+    tools: bool = True
+    structured_output: LLMStructuredOutput = "json_object"
+
+
+class LLMProviderConfig(Contract):
+    protocol: LLMProtocol = "openai_compatible"
+    base_url: str = ""
+    api_key_env: str | None = None
+    timeout_s: PositiveFloat = 30.0
+    headers: dict[str, str] = Field(default_factory=dict)
+    extra_body: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_url(self) -> Self:
+        if self.protocol == "mock":
+            return self
+        url = urlsplit(self.base_url)
+        if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+            raise ValueError("invalid llm provider base_url")
+        if self.api_key_env is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env):
+            raise ValueError("invalid api_key_env name")
+        return self
+
+
+class LLMModelConfig(Contract):
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    capabilities: LLMCapabilities = Field(default_factory=LLMCapabilities)
+    max_tokens: PositiveInt = 1024
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    extra_body: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMRoutingConfig(Contract):
+    router: list[str] = Field(default_factory=list)
+    planner: list[str] = Field(default_factory=list)
+    vision: list[str] = Field(default_factory=list)
+
+
+class LLMConfig(Contract):
+    providers: dict[str, LLMProviderConfig] = Field(default_factory=dict)
+    models: dict[str, LLMModelConfig] = Field(default_factory=dict)
+    routing: LLMRoutingConfig = Field(default_factory=LLMRoutingConfig)
+
+    @model_validator(mode="after")
+    def validate_refs(self) -> Self:
+        for alias, model in self.models.items():
+            if model.provider not in self.providers:
+                raise ValueError(f"llm model {alias!r} references unknown provider {model.provider!r}")
+        for role in ("router", "planner", "vision"):
+            for alias in getattr(self.routing, role):
+                if alias not in self.models:
+                    raise ValueError(f"llm routing.{role} references unknown model {alias!r}")
+        return self
+
+
 class WeaverConfig(Contract):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     power_thermal: PowerConfig = Field(default_factory=PowerConfig)
     circuit_breaker: BreakerConfig = Field(default_factory=BreakerConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
     gateway_url: str = "http://127.0.0.1:8760"
     rack_id: str = Field(default="rack_01", pattern=r"^[\w-]+$")
     slot_id: str = Field(default="phone_01", pattern=r"^[\w-]+$")
@@ -200,4 +264,39 @@ def load_config(
         data.setdefault("api", {})["port"] = port
     if url := os.getenv("LOOM_GATEWAY_URL"):
         data["gateway_url"] = url.rstrip("/")
+    llm_data = data.get("llm")
+    has_providers = isinstance(llm_data, dict) and bool(llm_data.get("providers"))
+    base_url = os.getenv("WEAVER_LLM_BASE_URL", "").strip()
+    model_id = os.getenv("WEAVER_LLM_MODEL", "").strip()
+    if not has_providers and base_url and model_id:
+        protocol = os.getenv("WEAVER_LLM_PROTOCOL", "openai_compatible").strip()
+        key_env_raw = os.getenv("WEAVER_LLM_API_KEY_ENV", "WEAVER_LLM_API_KEY").strip()
+        api_key_env: str | None = key_env_raw if key_env_raw and key_env_raw.lower() != "none" else None
+        vision_flag = os.getenv("WEAVER_LLM_VISION", "0").strip().lower() in {"1", "true"}
+        tools_flag = os.getenv("WEAVER_LLM_TOOLS", "1").strip().lower() in {"1", "true"}
+        data["llm"] = {
+            "providers": {
+                "default": {
+                    "protocol": protocol,
+                    "base_url": base_url.rstrip("/"),
+                    "api_key_env": api_key_env,
+                }
+            },
+            "models": {
+                "default": {
+                    "provider": "default",
+                    "model": model_id,
+                    "capabilities": {
+                        "vision": vision_flag,
+                        "tools": tools_flag,
+                        "structured_output": "json_object",
+                    },
+                }
+            },
+            "routing": {
+                "router": ["default"],
+                "planner": ["default"],
+                "vision": ["default"] if vision_flag else [],
+            },
+        }
     return WeaverConfig.model_validate(data)

@@ -1,15 +1,16 @@
 export type Mode = "step_by_step" | "hitl_assisted" | "autonomous";
+export type RunMode = "standby" | "cruise" | "autopilot";
 export const modes: { value: Mode; label: string }[] = [
-  { value: "step_by_step", label: "单步确认" },
-  { value: "hitl_assisted", label: "HITL 半托管" },
+  { value: "step_by_step", label: "单步" },
+  { value: "hitl_assisted", label: "半托管" },
   { value: "autonomous", label: "全托管" },
 ];
 export type PowerMode = "auto" | "force_on" | "force_off";
 export const powerModeLabel = (mode?: PowerMode) =>
   ({
     auto: "自动",
-    force_on: "手动强制充",
-    force_off: "手动禁充",
+    force_on: "强充",
+    force_off: "停充",
   })[mode ?? "auto"] || "自动";
 export interface Power {
   battery_pct: number | null;
@@ -52,6 +53,7 @@ export interface Rack {
   connected: boolean;
   paused: boolean;
   auto_cruise_enabled: boolean;
+  run_mode?: RunMode;
   standby: boolean;
   breaker: string;
   ready: boolean;

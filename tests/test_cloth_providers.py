@@ -163,12 +163,9 @@ async def test_registration_and_request_validation(admin):
     assert [s["skill"] for s in items] == ["play_whack", "unique_skill"]
     assert items[0]["parameters"] == provider()["cloths"][0]["skills"][0]["parameters"]
     assert items[1]["unavailable_reason"]
-    assert (await c.post(MACROS + "/parse", json=PROFILE | {"text": "打地鼠 1 次"})).json() == GOAL
-    too_many = await c.post(MACROS + "/parse", json=PROFILE | {"text": "打地鼠 51 次"})
-    assert too_many.status_code == 422
     await c.post(REGISTER, json=provider() | {"provider_id": "elsewhere"})
     assert len((await c.get(MACROS + "/catalog", params=PROFILE)).json()) == 2
-    assert (await c.post(MACROS + "/parse", json=PROFILE | {"text": "给A点赞"})).status_code == 422
+    assert (await c.post(MACROS + "/parse", json=PROFILE | {"text": "给A点赞"})).status_code in (404, 405)
 
 
 async def test_switching_is_exclusive_and_persisted(admin, monkeypatch):

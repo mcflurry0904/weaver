@@ -77,7 +77,23 @@ class SentryMonitor:
         self.timestamps: deque[int] = deque(maxlen=8)
         # 保存短暂的取图窗口，防止 SSE 与取图请求之间换帧导致四角错位。
         self.views: deque[Panorama] = deque(maxlen=4)
+        self.mjpeg_url: str | None = None
         rt.watcher.on_frame = self.capture
+
+    async def overhead_mjpeg_url(self) -> str | None:
+        if self.mjpeg_url:
+            return self.mjpeg_url
+        if not self.rt.connected:
+            return None
+        try:
+            cameras = await self.rt.gw.cameras(trace_id())
+            cam = cameras.get("overhead_sentry")
+            if cam and cam.mjpeg_url:
+                self.mjpeg_url = cam.mjpeg_url
+                return cam.mjpeg_url
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TimeoutError):
+            return None
+        return None
 
     def get(self, frame_id: int | None = None) -> Panorama | None:
         return next((v for v in reversed(self.views) if frame_id in (None, v.frame_id)), None)
@@ -97,7 +113,7 @@ class SentryMonitor:
                 beam=None,
                 slots=[],
             )
-        online = self.rt.connected and now_ms() - view.ts_ms < 2500
+        online = self.rt.connected and now_ms() - view.ts_ms < 6000
         times = self.timestamps
         fps = 1000 * (len(times) - 1) / (times[-1] - times[0]) if online and len(times) > 1 else 0
         slots = []
@@ -176,6 +192,8 @@ class SentryMonitor:
     async def _observe(self, trace: str, slots: list[Slot], *, sweep: bool) -> None:
         rt = self.rt
         camera = (await rt.gw.cameras(trace))["overhead_sentry"]
+        if camera.mjpeg_url:
+            self.mjpeg_url = camera.mjpeg_url
         frame = await self.camera.wait(camera, now_ms(), trace)
         if sweep and (
             frame.z_down
@@ -210,7 +228,7 @@ class SentryMonitor:
         stale = False
         while True:
             await asyncio.sleep(self.interval)
-            if self.timestamps and (not rt.connected or now_ms() - self.timestamps[-1] >= 2500):
+            if self.timestamps and (not rt.connected or now_ms() - self.timestamps[-1] >= 6000):
                 if not stale:
                     rt.hub.emit("sentry.updated", None, self.state())
                 stale = True

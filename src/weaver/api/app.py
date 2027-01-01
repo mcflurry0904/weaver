@@ -12,7 +12,7 @@ from pydantic import StrictBool
 
 from ..clients.camera import now_ms
 from ..config import WeaverConfig
-from ..models import Contract, PowerControlMode, SlotSnapshot
+from ..models import Contract, PowerControlMode, RunMode, SlotSnapshot
 from ..ops.circuit_breaker import CircuitState
 from ..runtime.orchestrator import MultiSlotOrchestrator, PowerControlError
 from ..scheduler.arbiter import Priority, Work, trace_id
@@ -35,6 +35,10 @@ class Cruise(Contract):
 
 class PowerModeRequest(Contract):
     mode: PowerControlMode
+
+
+class RackModeRequest(Contract):
+    mode: RunMode
 
 
 def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = None) -> FastAPI:
@@ -108,6 +112,7 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             database=db,
             connected=rt.connected,
             auto_cruise_enabled=rt.auto_cruise_enabled,
+            run_mode="cruise" if rt.auto_cruise_enabled else "standby",
             standby=rt.standby,
             paused=rt.breaker.paused,
             ready=rt.ready,
@@ -191,6 +196,21 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         if rt.auto_cruise_enabled != body.enabled:
             rt.set_auto_cruise(body.enabled)
             await rt.store.log(rt.rack, None, trace_id(), "auto_cruise", enabled=body.enabled)
+        return rt.status()
+
+    @app.post(root + "/mode")
+    async def set_mode(rack_id: str, body: RackModeRequest) -> dict[str, Any]:
+        rack(rack_id)
+        if body.mode == "autopilot":
+            raise HTTPException(409, "托管模式将在后续阶段启用")
+        enabled = body.mode == "cruise"
+        if enabled and not rt.ready:
+            raise HTTPException(409, "机柜暂停或未就绪，无法开启自动巡航")
+        if rt.auto_cruise_enabled != enabled:
+            rt.set_auto_cruise(enabled)
+            await rt.store.log(
+                rt.rack, None, trace_id(), "run_mode", mode=body.mode, enabled=enabled
+            )
         return rt.status()
 
     @app.post(root + "/pause")

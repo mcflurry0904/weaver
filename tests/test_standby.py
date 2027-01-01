@@ -54,8 +54,7 @@ async def test_standby_observes_without_gateway_writes_even_after_reconnect(matr
 async def test_standby_runs_only_the_requested_macro_and_manual_swipe(matrix):
     async with serve(matrix.cfg) as (rt, api):
         await wait(lambda: rt.ready)
-        parsed = await api.post(MACROS + "/parse", json={"text": "连击 1 次靶心"})
-        goal = parsed.raise_for_status().json()
+        goal = {"skill": "target_burst", "params": {"count": 1}}
         issued = await api.post(PHONE + "/macros", json=goal)
         run_id = issued.raise_for_status().json()["run_id"]
         run = rt.macros.get(run_id)

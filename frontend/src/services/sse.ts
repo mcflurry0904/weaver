@@ -6,7 +6,6 @@ import {
   type Run,
   type Slot,
   type Frame,
-  type Power,
   type Cloth,
   type Provider,
   type Sentry,
@@ -43,18 +42,16 @@ export function useCommand() {
     path: string,
     body: unknown = {},
     method = "POST",
-    success?: string,
   ) {
     try {
-      const data = await request<T>(path, body, method);
-      if (success) message.success(success);
-      return data;
+      return await request<T>(path, body, method);
     } catch (e) {
       message.error((e as Error).message);
       return undefined;
     }
   };
 }
+
 export const events = [
   "snapshot",
   "rack.updated",
@@ -69,6 +66,7 @@ export const events = [
   "cloth.catalog.updated",
   "sentry.updated",
 ];
+
 function useCatalog(version: number) {
   const [catalog, update] = useState<{
     providers: Provider[];
@@ -109,7 +107,6 @@ export function useCockpit(rackId: string, current: string) {
   const [state, set] = useState<Snapshot>();
   const [live, online] = useState(false);
   const [timeline, film] = useState<{ path: string; frames: Frame[] }>();
-  const [history, plot] = useState<Power[]>([]);
   const [version, sync] = useState(0);
   const catalog = useCatalog(version);
   const [sentry, observe] = useState<Sentry>();
@@ -124,7 +121,7 @@ export function useCockpit(rackId: string, current: string) {
     );
     sse.onerror = () => online(false);
     const consume = (event: MessageEvent) => {
-      const { type, slot_id, payload: p, ts_ms } = JSON.parse(event.data);
+      const { type, slot_id, payload: p } = JSON.parse(event.data);
       if (type === "snapshot") {
         online(true);
         set(p);
@@ -145,8 +142,6 @@ export function useCockpit(rackId: string, current: string) {
       if (slot_id === selected.current) {
         if (type === "trace.step" || type === "hitl.pending")
           refresh((i) => i + 1);
-        if (type === "slot.telemetry")
-          plot((old) => [...old.slice(-119), { ...p, ts_ms }]);
       }
       set((prev) => {
         if (!prev) return prev;
@@ -204,24 +199,11 @@ export function useCockpit(rackId: string, current: string) {
       .then((data) => {
         if (!ignore) film({ path, frames: data });
       })
-      .catch(() => message.warning("时间轴加载失败"));
+      .catch(() => message.warning("分镜记录加载失败"));
     return () => {
       ignore = true;
     };
   }, [epoch, path, current, live, message]);
-  useEffect(() => {
-    let ignore = false;
-    plot([]);
-    if (current && live)
-      request<Power[]>(path + "/telemetry-history")
-        .then((data) => {
-          if (!ignore) plot(data);
-        })
-        .catch(() => {});
-    return () => {
-      ignore = true;
-    };
-  }, [current, path, live]);
   // 断帧后主动核对在线态。更新事件优先，避免旧响应覆盖新帧。
   useEffect(() => {
     if (!rackId || !live) return;
@@ -244,5 +226,5 @@ export function useCockpit(rackId: string, current: string) {
     };
   }, [sentry, rackId, live]);
   const frames = timeline?.path === path ? timeline.frames : [];
-  return { state, live, frames, history, ...catalog, sentry, path };
+  return { state, live, frames, ...catalog, sentry, path };
 }

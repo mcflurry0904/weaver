@@ -3,18 +3,14 @@ import { Button, Empty, Switch, Tag } from "antd";
 import {
   AimOutlined,
   ArrowRightOutlined,
-  CheckCircleFilled,
   CloudServerOutlined,
-  BorderOutlined,
-  HeatMapOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   RadarChartOutlined,
   ScanOutlined,
-  SlidersOutlined,
-  SwapOutlined,
 } from "@ant-design/icons";
 import { useCommand } from "./services/sse";
+import { LiveVideo } from "./LiveVideo";
 import {
   cartridge,
   clock,
@@ -92,6 +88,8 @@ export function SentryEntry({
   active: boolean;
   open: () => void;
 }) {
+  const drift = s?.slots.filter((x) => x.drift).length ?? 0;
+  const occluded = s?.slots.filter((x) => x.occluded).length ?? 0;
   return (
     <button
       type="button"
@@ -100,17 +98,12 @@ export function SentryEntry({
       aria-pressed={active}
       onClick={open}
     >
-      <span className="row">
-        <RadarChartOutlined />
-        <strong>高空哨兵 · 全局台面</strong>
-      </span>
-      <span className="row">
-        <i className={"dot " + (s?.online ? "ok" : "neutral")} />
-        {sentryRate(s)}
-        <span className="grow" />
-        漂移 {s?.slots.filter((x) => x.drift).length ?? "—"}　遮挡{" "}
-        {s?.slots.filter((x) => x.occluded).length ?? "—"}
-      </span>
+      <RadarChartOutlined className="blue" />
+      <strong>全景台面</strong>
+      <span className="grow" />
+      {drift > 0 && <Tag color="red" bordered={false}>漂移 {drift}</Tag>}
+      {occluded > 0 && <Tag color="orange" bordered={false}>遮挡 {occluded}</Tag>}
+      <i className={"dot " + (s?.online ? "ok" : "neutral")} />
     </button>
   );
 }
@@ -118,24 +111,9 @@ export function SentryEntry({
 const num = (v?: number | null) => v?.toFixed(2) ?? "—";
 const points = (quad: Point[]) => quad.map((pt) => pt.join(",")).join(" ");
 const layers = [
-  {
-    id: "quads",
-    name: "机位标定四点框",
-    info: "机位编号、偏移与角度",
-    icon: <BorderOutlined />,
-  },
-  {
-    id: "beam",
-    name: "龙门与横梁",
-    info: "压头位置与横梁遮挡带",
-    icon: <SwapOutlined />,
-  },
-  {
-    id: "diff",
-    name: "Tier 0 画面变化",
-    info: "高亮相邻帧出现变化的机位",
-    icon: <HeatMapOutlined />,
-  },
+  { id: "quads", name: "标定框" },
+  { id: "beam", name: "龙门横梁" },
+  { id: "diff", name: "画面变化" },
 ] as const;
 type Layers = Record<(typeof layers)[number]["id"], boolean>;
 
@@ -251,94 +229,98 @@ function Panorama({
   chosen,
   choose,
 }: {
-  s: Sentry;
+  s?: Sentry;
   root: string;
   show: Layers;
   chosen: string;
   choose: (id: string) => void;
 }) {
-  const [displayed, display] = useState<Sentry>();
-  const [failed, fail] = useState(false);
-  // 图像就绪后再切换对应帧的投影，避免把新横梁画到上一张图。
-  const frame = displayed ?? s;
-  const u = Math.max(frame.width, frame.height) / 54;
-  const head = frame.gantry_px;
+  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
+  const w = s?.width || frameSize.width;
+  const h = s?.height || frameSize.height;
+  const u = Math.max(w || 1, h || 1) / 54;
+  const head = s?.gantry_px;
   return (
     <div className="tableView">
-      <img
-        alt="高空哨兵俯视画面"
-        data-testid="sentry-frame"
-        src={"/api/v1" + root + "/sentry/frame.jpg?frame_id=" + s.frame_id}
-        onLoad={() => {
-          display(s);
-          fail(false);
+      <div
+        className="tableStage"
+        style={{
+          aspectRatio: w > 0 && h > 0 ? `${w} / ${h}` : "16 / 9",
         }}
-        onError={() => fail(true)}
-      />
-      {!failed && displayed && (
-        <svg
-          viewBox={`0 0 ${frame.width} ${frame.height}`}
-          aria-label="台面投影"
-        >
-          {show.beam && (
-            <g pointerEvents="none">
-              <defs>
-                <pattern
-                  id="bar"
-                  patternUnits="userSpaceOnUse"
-                  width={u}
-                  height={u}
-                  patternTransform="rotate(35)"
-                >
-                  <rect width={u} height={u} fill="#ffb428" opacity=".22" />
-                  <rect
-                    width={u * 0.17}
+      >
+        <LiveVideo
+          rackRoot={root}
+          source="sentry"
+          alt="高空哨兵实时俯视流"
+          testId="sentry-frame"
+          onFrame={({ width, height }) => {
+            if (width !== frameSize.width || height !== frameSize.height) {
+              setFrameSize({ width, height });
+            }
+          }}
+        />
+        {w > 0 && h > 0 && s && (
+          <svg viewBox={`0 0 ${w} ${h}`} aria-label="台面投影">
+            {show.beam && (
+              <g pointerEvents="none">
+                <defs>
+                  <pattern
+                    id="bar"
+                    patternUnits="userSpaceOnUse"
+                    width={u}
                     height={u}
-                    fill="#f09d11"
-                    opacity=".56"
+                    patternTransform="rotate(35)"
+                  >
+                    <rect width={u} height={u} fill="#ffb428" opacity=".22" />
+                    <rect
+                      width={u * 0.17}
+                      height={u}
+                      fill="#f09d11"
+                      opacity=".56"
+                    />
+                  </pattern>
+                </defs>
+                {s.beam && (
+                  <polygon
+                    data-testid="sentry-beam"
+                    points={points(s.beam.quad_px)}
+                    fill="url(#bar)"
+                    stroke="#e4990d"
+                    strokeWidth={u * 0.12}
                   />
-                </pattern>
-              </defs>
-              {frame.beam && (
-                <polygon
-                  data-testid="sentry-beam"
-                  points={points(frame.beam.quad_px)}
-                  fill="url(#bar)"
-                  stroke="#e4990d"
-                  strokeWidth={u * 0.12}
-                />
-              )}
-              {head && (
-                <g
-                  transform={`translate(${head.join(" ")})`}
-                  stroke="#f06e00"
-                  strokeWidth={u * 0.16}
-                  fill="none"
-                >
-                  <circle r={u * 1.25} fill="#ffaa1230" />
-                  <circle r={u * 0.33} fill="white" />
-                  <path
-                    d={`M ${-2 * u},0 H ${-u * 0.66} M ${u * 0.66},0 H ${2 * u} M0,${-2 * u} V ${-u * 0.66} M0,${u * 0.66} V ${2 * u}`}
-                  />
-                </g>
-              )}
-            </g>
-          )}
-          {frame.slots.map((p) => (
-            <Phone
-              key={p.slot_id}
-              p={p}
-              unit={u}
-              active={p.slot_id === chosen}
-              show={show}
-              choose={() => choose(p.slot_id)}
-            />
-          ))}
-        </svg>
-      )}
-      {failed && <span className="camLabel">图像暂不可用</span>}
+                )}
+                {head && (
+                  <g
+                    transform={`translate(${head.join(" ")})`}
+                    stroke="#f06e00"
+                    strokeWidth={u * 0.16}
+                    fill="none"
+                  >
+                    <circle r={u * 1.25} fill="#ffaa1230" />
+                    <circle r={u * 0.33} fill="white" />
+                    <path
+                      d={`M ${-2 * u},0 H ${-u * 0.66} M ${u * 0.66},0 H ${2 * u} M0,${-2 * u} V ${-u * 0.66} M0,${u * 0.66} V ${2 * u}`}
+                    />
+                  </g>
+                )}
+              </g>
+            )}
+            {s.slots.map((p) => (
+              <Phone
+                key={p.slot_id}
+                p={p}
+                unit={u}
+                active={p.slot_id === chosen}
+                show={show}
+                choose={() => choose(p.slot_id)}
+              />
+            ))}
+          </svg>
+        )}
+      </div>
       <span className="frameTime">
-        #{frame.frame_id}　{frame.ts_ms && clock(frame.ts_ms)}
+        #{s?.frame_id ?? "—"}
+        {s?.ts_ms ? `　${clock(s.ts_ms)}` : ""}
       </span>
     </div>
   );
@@ -348,16 +330,12 @@ export function SentryView({
   s,
   root,
   state,
-  providers,
-  failed,
   disabled,
   enter,
 }: {
   s?: Sentry;
   root: string;
   state: Snapshot;
-  providers: Provider[];
-  failed: boolean;
   disabled: boolean;
   enter: (id: string) => void;
 }) {
@@ -377,156 +355,131 @@ export function SentryView({
   );
   const sweep = async () => {
     wait(true);
-    await send(root + "/sentry/sweep", {}, "POST", "全景巡检已完成");
+    await send(root + "/sentry/sweep", {});
     wait(false);
   };
   return (
-    <>
-      <main>
-        <section className="focus panorama">
-          <div className="focusHead row">
-            <RadarChartOutlined className="blue" />
-            <h2>高空哨兵</h2>
-            <span className="muted">
-              {s?.width ? s.width + " × " + s.height : "全局台面"}
-            </span>
+    <main className="panoramaMain">
+      <section className="focus panorama">
+        <div className="focusHead row">
+          <RadarChartOutlined className="blue" />
+          <h2>全景台面</h2>
+          <span className="muted">
+            {s?.width ? `${s.width} × ${s.height}` : "等待取景"}
+          </span>
+          <span className="grow" />
+          <div className="layerBar row">
+            {layers.map((l) => (
+              <label className="layerChip row" key={l.id}>
+                <Switch
+                  size="small"
+                  aria-label={l.name}
+                  checked={show[l.id]}
+                  onChange={(v) => change({ ...show, [l.id]: v })}
+                />
+                <span>{l.name}</span>
+              </label>
+            ))}
+          </div>
+          <Button
+            type="primary"
+            size="small"
+            data-testid="sentry-sweep"
+            icon={<ScanOutlined />}
+            loading={working}
+            disabled={disabled || !state.rack.ready}
+            onClick={sweep}
+          >
+            避障巡检
+          </Button>
+        </div>
+        <Panorama
+          root={root}
+          show={show}
+          s={s}
+          choose={choose}
+          chosen={chosen}
+        />
+        <div className="row legend">
+          <span>
+            <i className="dot ok" /> 正常
+          </span>
+          <span>
+            <i className="dot wait" /> 遮挡
+          </span>
+          <span>
+            <i className="dot bad" /> 漂移 / 故障
+          </span>
+          <span>
+            <i className="dot changed" /> 变化
+          </span>
+          <span className="grow" />
+          <span className="muted">
+            {slot && projection
+              ? ""
+              : !s?.slots.some((p) => p.quad_px.length)
+                ? "等待工作台标定，可发起避障巡检"
+                : "点击手机框查看偏移与控制"}
+          </span>
+        </div>
+        {slot && projection && s?.online && (
+          <div className="sentryDetail row" data-testid="sentry-detail">
+            <div>
+              <strong>{label(slot)}</strong>　{status(slot)}
+              <small>
+                {cartridge(slot)}
+                {slot.cloth_route &&
+                  ` / ${slot.cloth_route} · seed ${slot.cloth_seed}`}
+              </small>
+            </div>
+            <div>
+              Δ {num(projection.delta_mm)} mm　{num(projection.yaw_deg)}°
+              <small>
+                {projection.occluded ? "有遮挡" : "无遮挡"} · 差分{" "}
+                {num(projection.diff_score)}
+              </small>
+            </div>
             <span className="grow" />
             <Button
-              type="primary"
-              data-testid="sentry-sweep"
-              icon={<ScanOutlined />}
-              loading={working}
-              disabled={disabled || !state.rack.ready}
-              onClick={sweep}
+              size="small"
+              icon={<AimOutlined />}
+              disabled={
+                disabled ||
+                !state.rack.ready ||
+                slot.paused ||
+                slot.hot ||
+                reserved
+              }
+              onClick={() =>
+                void send(path + "/tasks", { kind: "recalibrate" })
+              }
             >
-              避障巡检（归位拍全景）
+              视觉重标定
+            </Button>
+            <Button
+              size="small"
+              disabled={disabled}
+              icon={
+                slot.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />
+              }
+              onClick={() =>
+                void send(path + (slot.paused ? "/resume" : "/pause"))
+              }
+            >
+              {slot.paused ? "恢复机位" : "暂停机位"}
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<ArrowRightOutlined />}
+              iconPosition="end"
+              onClick={() => enter(chosen)}
+            >
+              进入单机位
             </Button>
           </div>
-          {s?.online && s.frame_id != null ? (
-            <Panorama
-              root={root}
-              show={show}
-              s={s}
-              choose={choose}
-              chosen={chosen}
-            />
-          ) : (
-            <div className="waiting">
-              <Empty description="等待高空哨兵取景" />
-            </div>
-          )}
-          <div className="row legend">
-            <span>
-              <i className="dot ok" /> 正常
-            </span>
-            <span>
-              <i className="dot wait" /> 遮挡
-            </span>
-            <span>
-              <i className="dot bad" /> 漂移 / 故障
-            </span>
-            <span>
-              <i className="dot changed" /> 变化
-            </span>
-            <span className="grow" />
-            <span>
-              龙门 X {num(s?.gantry_mm?.[0])}　Y {num(s?.gantry_mm?.[1])} mm
-            </span>
-          </div>
-          {slot && projection && s?.online ? (
-            <div className="sentryDetail row" data-testid="sentry-detail">
-              <div>
-                <strong>{label(slot)}</strong>　{status(slot)}
-                <small>
-                  {cartridge(slot)}{" "}
-                  {slot.cloth_route &&
-                    " / " + slot.cloth_route + " · seed " + slot.cloth_seed}
-                </small>
-              </div>
-              <div>
-                Δ {num(projection.delta_mm)} mm　{num(projection.yaw_deg)}°
-                <small>
-                  {projection.occluded ? "已遮挡" : "无遮挡"} · 差分{" "}
-                  {num(projection.diff_score)}
-                </small>
-              </div>
-              <span className="grow" />
-              <Button
-                icon={<AimOutlined />}
-                disabled={
-                  disabled ||
-                  !state.rack.ready ||
-                  slot.paused ||
-                  slot.hot ||
-                  reserved
-                }
-                onClick={() =>
-                  send(
-                    path + "/tasks",
-                    { kind: "recalibrate" },
-                    "POST",
-                    "已申请视觉重标定",
-                  )
-                }
-              >
-                视觉重标定
-              </Button>
-              <Button
-                disabled={disabled}
-                icon={
-                  slot.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />
-                }
-                onClick={() =>
-                  send(path + (slot.paused ? "/resume" : "/pause"))
-                }
-              >
-                {slot.paused ? "恢复机位" : "暂停机位"}
-              </Button>
-              <Button
-                type="primary"
-                icon={<ArrowRightOutlined />}
-                iconPosition="end"
-                onClick={() => enter(chosen)}
-              >
-                进入单机位操控台
-              </Button>
-            </div>
-          ) : (
-            <div className="sentryHint">
-              {!s?.slots.some((p) => p.quad_px.length)
-                ? "等待工作台标定，可发起避障巡检"
-                : "点击台面上的手机框，查看偏移、遮挡与当前布匹"}
-            </div>
-          )}
-        </section>
-      </main>
-      <aside className="tools">
-        <div className="row sectionTitle">
-          <SlidersOutlined />
-          <strong>哨兵图层</strong>
-        </div>
-        {layers.map((l) => (
-          <label className="row layer" key={l.id}>
-            {l.icon}
-            <span>
-              {l.name}
-              <small>{l.info}</small>
-            </span>
-            <span className="grow" />
-            <Switch
-              aria-label={l.name}
-              checked={show[l.id]}
-              onChange={(v) => change({ ...show, [l.id]: v })}
-            />
-          </label>
-        ))}
-        <div className="sectionRule" />
-        <div className="row sectionTitle">
-          <CheckCircleFilled />
-          <strong>已注册魔法布服务</strong>
-        </div>
-        <Providers providers={providers} failed={failed} />
-      </aside>
-    </>
+        )}
+      </section>
+    </main>
   );
 }

@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Drawer, Segmented, Tooltip, Popconfirm } from "antd";
 import {
+  Badge,
+  Button,
+  Drawer,
+  Modal,
+  Popconfirm,
+  Segmented,
+  Tooltip,
+} from "antd";
+import {
+  ArrowDownOutlined,
   ArrowUpOutlined,
-  CloseOutlined,
   PartitionOutlined,
   UnorderedListOutlined,
-  ArrowDownOutlined,
 } from "@ant-design/icons";
 import { request, useCommand } from "./services/sse";
 import {
@@ -16,155 +23,160 @@ import {
   type Snapshot,
 } from "./services/types";
 
-type Props = {
+export function QueueButton({
+  state,
+  onClick,
+}: {
+  state: Snapshot;
+  onClick: () => void;
+}) {
+  const queue = state.macros;
+  const waiting = queue.filter((m) => explicit(m) && pending(m)).length;
+  return (
+    <Badge
+      count={waiting || queue.length}
+      color={waiting ? "#d67c00" : "#1763dc"}
+      size="small"
+    >
+      <Button
+        data-testid="queue-button"
+        icon={<UnorderedListOutlined />}
+        onClick={onClick}
+      >
+        {waiting ? `待审` : `队列`}
+      </Button>
+    </Badge>
+  );
+}
+
+export function QueueModal({
+  open,
+  onClose,
+  state,
+  root,
+  slot,
+  focus,
+  disabled,
+}: {
+  open: boolean;
+  onClose: () => void;
   state: Snapshot;
   root: string;
   slot: string;
   focus: (key: string) => void;
   disabled: boolean;
-};
-export function Queue({ state, root, slot, focus, disabled }: Props) {
-  const [open, toggle] = useState(false);
+}) {
   const [scope, filter] = useState("全机柜队列");
   const send = useCommand();
   const queue = state.macros;
   const manual = queue.filter(explicit);
-  const waiting = manual.filter(pending).length;
   const visible = queue.filter(
     (m) => !slot || scope === "全机柜队列" || m.slot_id === slot,
   );
   const move = (index: number, d: number) => {
     const ids = manual.map((m) => m.run_id);
     [ids[index], ids[index + d]] = [ids[index + d], ids[index]];
-    send(root + "/macros/reorder", { run_ids: ids });
+    void send(root + "/macros/reorder", { run_ids: ids });
   };
   return (
-    <div className="floating">
-      {open && (
-        <section className="queue">
-          <div className="row">
-            <UnorderedListOutlined />
-            <strong>任务队列</strong>
-            <span className="grow" />
-            <Button
-              aria-label="收起队列"
-              type="text"
-              icon={<CloseOutlined />}
-              onClick={() => toggle(false)}
-            />
-          </div>
-          <Segmented
-            block
-            options={slot ? ["当前机位", "全机柜队列"] : ["全机柜队列"]}
-            value={slot ? scope : "全机柜队列"}
-            onChange={filter}
-          />
-          <div className="jobs">
-            {visible.map((m) => {
-              const i = manual.indexOf(m);
-              return (
-                <div key={m.run_id} className="job">
-                  <button
-                    onClick={() => {
-                      focus(m.slot_id);
-                      toggle(false);
-                    }}
+    <Modal
+      open={open}
+      centered
+      width={560}
+      title="任务队列"
+      footer={null}
+      onCancel={onClose}
+      className="queueModal"
+    >
+      <Segmented
+        block
+        options={slot ? ["当前机位", "全机柜队列"] : ["全机柜队列"]}
+        value={slot ? scope : "全机柜队列"}
+        onChange={filter}
+      />
+      <div className="jobs">
+        {visible.map((m) => {
+          const i = manual.indexOf(m);
+          return (
+            <div key={m.run_id} className="job">
+              <button
+                type="button"
+                onClick={() => {
+                  focus(m.slot_id);
+                  onClose();
+                }}
+              >
+                <b>
+                  {m.slot_id} · {m.label}
+                </b>
+                <small>
+                  {explicit(m)
+                    ? "显式宏任务"
+                    : m.source === "scheduler_auto"
+                      ? "自动巡航"
+                      : "手控调试"}{" "}
+                  ·{" "}
+                  {pending(m)
+                    ? "待审"
+                    : m.status === "RUNNING"
+                      ? "运行中"
+                      : "排队中"}{" "}
+                  {explicit(m) && m.completed + "/" + m.total}
+                </small>
+              </button>
+              {explicit(m) && (
+                <>
+                  <Button
+                    size="small"
+                    aria-label="上移"
+                    type="text"
+                    icon={<ArrowUpOutlined />}
+                    disabled={disabled || !i}
+                    onClick={() => move(i, -1)}
+                  />
+                  <Button
+                    size="small"
+                    aria-label="下移"
+                    type="text"
+                    icon={<ArrowDownOutlined />}
+                    disabled={disabled || i === manual.length - 1}
+                    onClick={() => move(i, 1)}
+                  />
+                  <Popconfirm
+                    title="取消这条宏指令？"
+                    onConfirm={() => void send("/macros/" + m.run_id + "/cancel")}
                   >
-                    <b>
-                      {m.slot_id} · {m.label}
-                    </b>
-                    <small>
-                      {explicit(m)
-                        ? "显式宏任务"
-                        : m.source === "scheduler_auto"
-                          ? "自动巡航"
-                          : "手控调试"}{" "}
-                      ·{" "}
-                      {pending(m)
-                        ? "待审"
-                        : m.status === "RUNNING"
-                          ? "运行中"
-                          : "排队中"}{" "}
-                      {explicit(m) && m.completed + "/" + m.total}
-                    </small>
-                  </button>
-                  {explicit(m) && (
-                    <>
-                      <Button
-                        size="small"
-                        aria-label="上移"
-                        type="text"
-                        icon={<ArrowUpOutlined />}
-                        disabled={disabled || !i}
-                        onClick={() => move(i, -1)}
-                      />
-                      <Button
-                        size="small"
-                        aria-label="下移"
-                        type="text"
-                        icon={<ArrowDownOutlined />}
-                        disabled={disabled || i === manual.length - 1}
-                        onClick={() => move(i, 1)}
-                      />
-                      <Popconfirm
-                        title="取消这条宏指令？"
-                        onConfirm={() =>
-                          send("/macros/" + m.run_id + "/cancel")
-                        }
-                      >
-                        <Button
-                          size="small"
-                          danger
-                          type="text"
-                          disabled={disabled}
-                        >
-                          取消
-                        </Button>
-                      </Popconfirm>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-            {!visible.length && <p className="hint">暂无排队任务</p>}
-          </div>
-        </section>
-      )}
-      <Badge
-        count={queue.length}
-        color={waiting ? "#d67c00" : "#185bd0"}
-        showZero
-      >
-        <button
-          aria-expanded={open}
-          aria-label="任务队列"
-          className={"bubble " + (waiting ? "attention" : "")}
-          onClick={() => toggle(!open)}
-        >
-          <span className="bot">
-            <i />
-            <i />
-          </span>
-          <span>
-            任务队列
-            <small>
-              {waiting
-                ? waiting + " 项待审"
-                : queue.some((m) => m.status === "RUNNING")
-                  ? "运行中"
-                  : queue.length
-                    ? "排队中"
-                    : "空闲"}
-            </small>
-          </span>
-        </button>
-      </Badge>
-    </div>
+                    <Button
+                      size="small"
+                      danger
+                      type="text"
+                      disabled={disabled}
+                    >
+                      取消
+                    </Button>
+                  </Popconfirm>
+                </>
+              )}
+            </div>
+          );
+        })}
+        {!visible.length && <p className="hint queueEmpty">暂无排队任务</p>}
+      </div>
+    </Modal>
   );
 }
 
-export function Swimlane({ state, root }: { state: Snapshot; root: string }) {
-  const [open, toggle] = useState(false);
+export function Swimlane({
+  state,
+  root,
+  open,
+  setOpen,
+}: {
+  state: Snapshot;
+  root: string;
+  open: boolean;
+  setOpen: (v: boolean) => void;
+}) {
   const [list, set] = useState<Segment[]>([]);
   const [now, time] = useState(Date.now);
   useEffect(() => {
@@ -188,7 +200,7 @@ export function Swimlane({ state, root }: { state: Snapshot; root: string }) {
         icon={<PartitionOutlined />}
         size="small"
         type="text"
-        onClick={() => toggle(true)}
+        onClick={() => setOpen(true)}
       >
         多机时间泳道
       </Button>
@@ -196,10 +208,10 @@ export function Swimlane({ state, root }: { state: Snapshot; root: string }) {
         title="多机时间泳道 · 近 5 分钟"
         placement="bottom"
         open={open}
-        onClose={() => toggle(false)}
+        onClose={() => setOpen(false)}
         height="min(75vh,450px)"
       >
-        <div className="row">
+        <div className="row laneLegend">
           <span>蓝色为显式宏，绿色为巡航或手控</span>
           <span className="grow" />
           {clock(now - 300000)} 至 {clock(now)}

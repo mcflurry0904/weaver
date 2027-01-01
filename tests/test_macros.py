@@ -4,7 +4,7 @@ from test_runner_e2e_mock import rack as rack
 from weaver.macros.engine import Conflict, MacroEngine
 from weaver.macros.models import MacroGoal
 from weaver.macros.review import EngagePolicy
-from weaver.macros.skills import RuleParser, registry
+from weaver.macros.skills import registry
 from weaver.models import ScreenObservation
 from weaver.runtime.orchestrator import MultiSlotOrchestrator
 from weaver.scheduler.arbiter import Work
@@ -156,13 +156,7 @@ async def test_restore(cabinet, rack):
 
 
 async def test_templates():
-    parser = RuleParser()
-    for text in ("重标定", "连击 3 次靶心", "浏览信息流2屏并互动"):
-        goal = await parser.parse(text)
-        assert registry.validate(goal).template()["parameters"]["type"] == "object"
-    with pytest.raises(ValueError):
-        await parser.parse("???")
-    with pytest.raises(ValueError):
-        registry.validate(goal, "magic_cloth")
+    goal = registry.skills["target_burst"]
+    assert goal.template()["parameters"]["type"] == "object"
     with pytest.raises(ValueError):
         registry.register(registry.skills[goal.skill])

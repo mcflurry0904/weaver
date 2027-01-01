@@ -54,7 +54,7 @@ def project(h: Matrix, points: ArrayLike) -> Matrix:
 
 def rectify(image: Image, corners: ArrayLike, size: Size) -> Image:
     h = homography(corners, rectangle(size))
-    return np.asarray(cv2.warpPerspective(image, h, size), np.uint8)
+    return np.asarray(cv2.warpPerspective(image, h, size, flags=cv2.INTER_CUBIC), np.uint8)
 
 
 def ordered(corners: ArrayLike) -> Matrix:

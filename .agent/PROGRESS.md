@@ -74,3 +74,19 @@
 - [x] 默认与 virtual 均关闭自动巡航，补齐 CLI、环境变量、接口、SSE、健康状态和控制台。显式指令执行后返回待命。
 - [x] 离线验证启动与重连、低电量、外部占用、遗留排队宏、告警、巡航开关和原子窗口撤回。Ruff、mypy、220 项测试、两组配置校验、TypeScript 和离线生产构建均通过。
 - [x] 原 Dropdown 方案因菜单定位到视口外曾标记为 BLOCKED。改用顶栏内定位的 Menu 后，Playwright 实际点击软暂停与恢复通过。冷启动网关写入 0 次，浏览器错误和龙门冲突均为 0。
+
+## P1：控制台减法 + 视频流 + 可配置 LLM 底座（2027-01-01）
+- [x] 后端连根清理：`close_button()` 迁入 `vision/popup.py`；删除 `loop/brain.py`、`clients/ark.py`、`vision/fallback.py`、`ops/emergency_purge.py`；拔除 `MacroParser`/`RuleParser`/`/macros/parse`、`emergency-purge`、`telemetry-history`。
+- [x] 可配置多协议 LLM 底座：`config.py` 新增 `LLMConfig` 及 `WEAVER_LLM_*` 环境变量快捷入口；新增 `clients/llm.py`（`openai_compatible` / `anthropic` / `gemini` / `mock` + 能力自适应 + 角色路由）；`store.py` 增量建表 `missions`、`brain_decisions`、`brain_proposals`、`tuning_experiments`、`llm_usage`；`GET /api/v1/brain/models` 脱敏返回。
+- [x] 三档模式与双路视频流：新增 `POST /api/v1/racks/{rack_id}/mode`（`autopilot` 暂返 409）；新增 `GET .../sentry/stream.mjpg` 与 `GET .../slots/{slot_id}/stream.mjpg`（代理上游 MJPEG，无流回退缓存帧）；`loom-workspace` 无头默认相机帧率升至 10 FPS（`LOOM_VIRTUAL_CAMERA_FPS` 可覆盖）。
+- [x] 前端减法与去 AI 味：顶栏单一命令栏 `CommandBar`（就地一行确认）、`队列` Modal、`回看` Drawer、全宽全景 MJPEG + 顶栏图层开关、紧凑 2 行 8 机位、正常折叠诊断、合并单行 `电源`、合并底栏 `链路正常`、移除全部成功 toast 与机器人浮球。
+- [x] 验收全绿：`ruff check src tests`、`mypy src`（51 文件）、两组 `validate-config`、`pytest` 225 项（总覆盖率 92%）、`loom-workspace` 59 项（81 subtests）、前端 `typecheck`/`build`/Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`collisions=0`、1600×980 与 1440×900 零滚动条、禁词与禁用元素 0）。
+- [x] 双供应商零代码切换实证：火山方舟（`doubao-seed-2-1-lite-260915`，JSON 1068ms / 原生 Tool 1923ms / 视觉 1162ms）与 Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`，`tools=false` 提示词 JSON 回退，JSON 2680ms / Tool 1038ms / 视觉 2593ms）均通过；Colab 会话已销毁且 `colab sessions` 为空。
+- [x] P1 界面与实测验收通过，完成阶段提交。
+
+## P1 实测四项问题修复（2027-01-01）
+- [x] **浏览器卡死 / HTTP/1.1 连接池耗尽**：新增共享上游连接的 `VideoHub`（`src/weaver/runtime/video.py`）与 `WS /api/v1/racks/{rack_id}/video/ws`（`source=sentry|slot|hand`），前端改为 `<LiveVideo />` WebSocket + `<canvas>` 渲染；原 `stream.mjpg` 改为复用同一 `VideoHub`。
+- [x] **挂载魔法布点击无反应**：`Tools.tsx` 去掉 `<Form key={...}>` 重挂载，改为单实例 `Form.useForm()` + 切布 `resetFields()`，清洗可选空参数，并添加显式 `handleConfirm` 与弹窗内错误 `Alert`。
+- [x] **断流白屏闪烁**：`SentryMonitor` 在线宽限由 2.5s 放宽至 6s；`<LiveVideo />` 常驻 `<canvas>` 保留末帧，断流/重连/离线时叠加半透明 Loading 胶囊 + 中文状态 + 重试按钮，带 4.5s 看门狗与退避重连，切源时清画布防止旧帧残留。
+- [x] **“眼在手上”画质模糊**：单槽视口新增 `手眼流`（直连 `eye_in_hand`）；`loom-workspace/scripts/config.py` 将虚拟 `hand` 相机升级为 `1920×1080`、无头默认帧率调至 `6 FPS`（`LOOM_VIRTUAL_CAMERA_FPS` 可覆盖）；`rectify()` 改用 `cv2.INTER_CUBIC`，单槽裁切宽度由 240/280 升至 `360`（JPEG 质量 90）。
+- [x] 复验：`ruff`、`mypy`（52 文件）、`pytest` 226 项、`loom-workspace` 59 项（81 subtests）、前端 `typecheck`/`build`/Playwright E2E（含快速切槽、切布挂载、`page.reload()` 不卡死）全部通过。

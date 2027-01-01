@@ -10,6 +10,7 @@ import httpx
 
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Event, GatewayClient, GatewayError
+from ..clients.llm import LLMRouter
 from ..cloths.registry import ProviderRegistry
 from ..config import WeaverConfig
 from ..loop.runner import DriftDetected, SeeDecideActRunner
@@ -26,6 +27,7 @@ from ..storage.store import StateStore
 from ..vision.calibrator import DriftCalibrator, OrientationAnomaly
 from .events import EventHub
 from .sentry import SentryMonitor
+from .video import VideoHub
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,7 @@ class MultiSlotOrchestrator:
         self.gantry: dict[str, Any] = {}
         self.http = httpx.AsyncClient(timeout=30, trust_env=False)
         self.gw = GatewayClient(cfg, self.http)
+        self.llm = LLMRouter(cfg.llm, self.http, self.store, self.rack)
         self.gw.before_motion = self._permit
         self.arb = RackArbiter(self.rack)
         self.arb.freeze()
@@ -64,6 +67,7 @@ class MultiSlotOrchestrator:
         self.calibrator = DriftCalibrator(cfg)
         self.watcher = self.calibrator.watcher
         self.sentry = SentryMonitor(self)
+        self.video = VideoHub(self)
         self.runners: dict[tuple[str, str], SeeDecideActRunner] = {}
         self.connected = False
         self.current: Work | None = None
@@ -108,6 +112,7 @@ class MultiSlotOrchestrator:
             other.cancel()
 
     async def close(self) -> None:
+        await self.video.close()
         for t in (*self.tasks, *self._bg_tasks):
             t.cancel()
         await asyncio.gather(*self.tasks, *self._bg_tasks, return_exceptions=True)
@@ -207,6 +212,7 @@ class MultiSlotOrchestrator:
             connected=self.connected,
             paused=self.breaker.paused,
             auto_cruise_enabled=self.auto_cruise_enabled,
+            run_mode="cruise" if self.auto_cruise_enabled else "standby",
             standby=self.standby,
             breaker=self.breaker.state,
             active=self.scheduler.active,

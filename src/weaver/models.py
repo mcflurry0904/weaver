@@ -42,6 +42,7 @@ class SlotState(StrEnum):
 ExecutionMode = Literal["step_by_step", "hitl_assisted", "autonomous"]
 ControlMode = Literal["patrol", "macro"]
 TargetKind = Literal["web_mock", "magic_cloth", "real_app"]
+RunMode = Literal["standby", "cruise", "autopilot"]
 
 
 class SlotSnapshot(PowerReading):

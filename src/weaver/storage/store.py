@@ -36,6 +36,32 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS rack_events ON events(rack_id,slot_id,event,id);
 CREATE INDEX IF NOT EXISTS trace_events ON events(trace_id,id);
 CREATE INDEX IF NOT EXISTS slot_events ON events(slot_id,event,id);
+CREATE TABLE IF NOT EXISTS missions(
+ mission_id TEXT PRIMARY KEY, rack_id TEXT NOT NULL, status TEXT NOT NULL,
+ created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS missions_rack ON missions(rack_id,status,updated_ms);
+CREATE TABLE IF NOT EXISTS brain_decisions(
+ id INTEGER PRIMARY KEY, ts_ms INTEGER NOT NULL, rack_id TEXT NOT NULL,
+ slot_id TEXT, mission_id TEXT, kind TEXT NOT NULL, action TEXT NOT NULL,
+ reason TEXT NOT NULL, shadow INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS brain_decisions_rack ON brain_decisions(rack_id,ts_ms);
+CREATE TABLE IF NOT EXISTS brain_proposals(
+ proposal_id TEXT PRIMARY KEY, ts_ms INTEGER NOT NULL, rack_id TEXT NOT NULL,
+ slot_id TEXT, status TEXT NOT NULL, kind TEXT NOT NULL,
+ summary TEXT NOT NULL, reason TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS brain_proposals_rack ON brain_proposals(rack_id,status,ts_ms);
+CREATE TABLE IF NOT EXISTS tuning_experiments(
+ exp_id TEXT PRIMARY KEY, ts_ms INTEGER NOT NULL, rack_id TEXT NOT NULL,
+ status TEXT NOT NULL, baseline_score REAL, candidate_score REAL,
+ delta_score REAL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS tuning_experiments_rack ON tuning_experiments(rack_id,ts_ms);
+CREATE TABLE IF NOT EXISTS llm_usage(
+ id INTEGER PRIMARY KEY, ts_ms INTEGER NOT NULL, rack_id TEXT NOT NULL,
+ role TEXT NOT NULL, alias TEXT NOT NULL, provider TEXT NOT NULL,
+ model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+ completion_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+ latency_ms REAL NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 1, error TEXT);
+CREATE INDEX IF NOT EXISTS llm_usage_rack ON llm_usage(rack_id,ts_ms);
 """
 
 
@@ -85,9 +111,6 @@ class StateStore:
 
     async def timeline(self, rack: str, slot: str, limit: int) -> list[dict[str, Any]]:
         return await timeline.timeline(self._conn(), rack, slot, limit)
-
-    async def history(self, rack: str, slot: str, limit: int) -> list[dict[str, Any]]:
-        return await timeline.history(self._conn(), rack, slot, limit)
 
     async def swimlane(self, rack: str, seconds: int) -> list[dict[str, Any]]:
         now = now_ms()
@@ -216,3 +239,127 @@ class StateStore:
         if not row:
             return None
         return row[0], json.loads(row[1])["file"]
+
+    async def record_llm_usage(
+        self,
+        rack: str,
+        role: str,
+        alias: str,
+        provider: str,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+        latency_ms: float,
+        ok: bool,
+        error: str | None = None,
+    ) -> None:
+        await self._conn().execute(
+            """INSERT INTO llm_usage(
+                ts_ms,rack_id,role,alias,provider,model,
+                prompt_tokens,completion_tokens,total_tokens,latency_ms,ok,error
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                now_ms(),
+                rack,
+                role,
+                alias,
+                provider,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                latency_ms,
+                int(ok),
+                error,
+            ),
+        )
+
+    async def llm_usage_summary(self, rack: str) -> dict[str, Any]:
+        rows = await self._conn().execute_fetchall(
+            """SELECT COUNT(*), COALESCE(SUM(ok),0), COALESCE(SUM(total_tokens),0)
+            FROM llm_usage WHERE rack_id=?""",
+            (rack,),
+        )
+        row = next(iter(rows), (0, 0, 0))
+        return {"calls": int(row[0]), "ok_calls": int(row[1]), "total_tokens": int(row[2])}
+
+    async def save_mission(
+        self, rack: str, mission_id: str, status: str, data: dict[str, Any]
+    ) -> None:
+        ts = now_ms()
+        created = int(data.get("created_ms") or ts)
+        await self._conn().execute(
+            """INSERT OR REPLACE INTO missions(mission_id,rack_id,status,created_ms,updated_ms,data)
+            VALUES(?,?,?,?,?,?)""",
+            (mission_id, rack, status, created, ts, json.dumps(data, allow_nan=False)),
+        )
+
+    async def missions(self, rack: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self._conn().execute_fetchall(
+            """SELECT mission_id,rack_id,status,created_ms,updated_ms,data
+            FROM missions WHERE rack_id=? ORDER BY updated_ms DESC LIMIT ?""",
+            (rack, limit),
+        )
+        return [
+            {
+                "mission_id": r[0],
+                "rack_id": r[1],
+                "status": r[2],
+                "created_ms": r[3],
+                "updated_ms": r[4],
+                **json.loads(r[5]),
+            }
+            for r in rows
+        ]
+
+    async def log_brain_decision(
+        self,
+        rack: str,
+        kind: str,
+        action: str,
+        reason: str,
+        *,
+        slot_id: str | None = None,
+        mission_id: str | None = None,
+        shadow: bool = True,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        await self._conn().execute(
+            """INSERT INTO brain_decisions(
+                ts_ms,rack_id,slot_id,mission_id,kind,action,reason,shadow,data
+            ) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                now_ms(),
+                rack,
+                slot_id,
+                mission_id,
+                kind,
+                action,
+                reason,
+                int(shadow),
+                json.dumps(data or {}, allow_nan=False),
+            ),
+        )
+
+    async def brain_decisions(self, rack: str, limit: int = 100) -> list[dict[str, Any]]:
+        rows = await self._conn().execute_fetchall(
+            """SELECT id,ts_ms,rack_id,slot_id,mission_id,kind,action,reason,shadow,data
+            FROM brain_decisions WHERE rack_id=? ORDER BY id DESC LIMIT ?""",
+            (rack, limit),
+        )
+        return [
+            {
+                "id": r[0],
+                "ts_ms": r[1],
+                "rack_id": r[2],
+                "slot_id": r[3],
+                "mission_id": r[4],
+                "kind": r[5],
+                "action": r[6],
+                "reason": r[7],
+                "shadow": bool(r[8]),
+                "data": json.loads(r[9]),
+            }
+            for r in rows
+        ]

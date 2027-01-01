@@ -1,175 +1,50 @@
 import { useState, useEffect } from "react";
-import { App, Button, Empty, Segmented, Tooltip, Tag, Progress } from "antd";
+import {
+  App,
+  Button,
+  Drawer,
+  Empty,
+  Progress,
+  Segmented,
+  Tag,
+  Tooltip,
+} from "antd";
 import {
   AimOutlined,
+  CameraOutlined,
   CheckOutlined,
   CloseOutlined,
-  CameraOutlined,
+  DownOutlined,
+  ExperimentOutlined,
   HistoryOutlined,
-  ReloadOutlined,
-  ClockCircleOutlined,
+  LeftOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  LeftOutlined,
+  ReloadOutlined,
   RightOutlined,
   ThunderboltOutlined,
-  ExperimentOutlined,
 } from "@ant-design/icons";
 import {
-  cartridge,
   clock,
-  kind,
   label,
   pending,
-  powerModeLabel,
   status,
   type Frame,
   type PowerMode,
   type Rack,
   type Sentry,
-  type Power,
   type Run,
   type Slot,
 } from "./services/types";
 import { request, useCommand } from "./services/sse";
-import { useRef } from "react";
-
-function Trend({
-  data,
-  metric,
-}: {
-  data: Power[];
-  metric: "battery_pct" | "temp_c";
-}) {
-  const values = data
-    .map((d) => d[metric])
-    .filter((n): n is number => n !== null);
-  const low = Math.min(...values),
-    range = Math.max(1, Math.max(...values) - low);
-  const coords = values
-    .map((n, i) =>
-      [
-        (i / (values.length - 1 || 1)) * 128,
-        24 - (19 * (n - low)) / range,
-      ].join(","),
-    )
-    .join(" ");
-  return (
-    <svg viewBox="0 0 128 30" className="trend" aria-label={metric}>
-      {values.length > 1 && (
-        <>
-          <polygon
-            points={"0,30 " + coords + " 128,30"}
-            fill="currentColor"
-            opacity=".08"
-          />
-          <polyline
-            points={coords}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinejoin="round"
-          />
-        </>
-      )}
-      {values.length === 1 && (
-        <circle cx="3" cy="17" r="2.5" fill="currentColor" />
-      )}
-    </svg>
-  );
-}
-
-function Timeline({
-  frames,
-  selected,
-  active,
-  onChoose,
-}: {
-  frames: Frame[];
-  selected?: string;
-  active?: string;
-  onChoose: (f?: Frame) => void;
-}) {
-  const track = useRef<HTMLDivElement>(null);
-  const move = (dir: number) =>
-    track.current?.scrollBy({ left: dir * 325, behavior: "smooth" });
-  return (
-    <section className="timeline">
-      <div className="row">
-        <HistoryOutlined className="blue" />
-        <strong>视觉时间轴</strong>
-        <span className="muted">最近 {frames.length} 个节点</span>
-        <span className="grow" />
-        <Button
-          type="text"
-          size="small"
-          disabled={!selected}
-          onClick={() => onChoose()}
-        >
-          回到实时
-        </Button>
-        <Button
-          aria-label="较新"
-          size="small"
-          icon={<LeftOutlined />}
-          onClick={() => move(-1)}
-        />
-        <Button
-          aria-label="更早"
-          size="small"
-          icon={<RightOutlined />}
-          onClick={() => move(1)}
-        />
-      </div>
-      <div className="film" ref={track}>
-        {frames.map((f) => {
-          const image = f.overlay_url || f.before_url || f.raw_url;
-          return (
-            <button
-              key={f.trace_id}
-              className={"node " + (active === f.trace_id ? "chosen" : "")}
-              onClick={() => onChoose(f)}
-              title={f.error || f.label}
-            >
-              <div className="thumb">
-                {image ? (
-                  <img alt={f.label} loading="lazy" src={image} />
-                ) : (
-                  <ClockCircleOutlined />
-                )}
-                <span
-                  className={
-                    "dot " +
-                    (f.status === "completed"
-                      ? "ok"
-                      : f.status === "awaiting_approval"
-                        ? "wait"
-                        : "neutral")
-                  }
-                />
-              </div>
-              <b>{f.label}</b>
-              <small>
-                {clock(f.ts_ms)}
-                <span>{f.duration_ms} ms</span>
-              </small>
-            </button>
-          );
-        })}
-        {!frames.length && (
-          <div className="waiting">暂无动作记录，完成取景后将显示分镜</div>
-        )}
-      </div>
-    </section>
-  );
-}
+import { LiveVideo } from "./LiveVideo";
 
 type Props = {
   s: Slot;
   rack: Rack;
+  rackRoot: string;
   path: string;
   frames: Frame[];
-  history: Power[];
   run?: Run;
   disabled: boolean;
   running: boolean;
@@ -179,12 +54,13 @@ type Props = {
   work?: Run;
   sentry?: Sentry;
 };
+
 export function Stage({
   s,
   rack,
+  rackRoot,
   path,
   frames,
-  history,
   run,
   disabled,
   running,
@@ -200,6 +76,8 @@ export function Stage({
   const [failure, markFailure] = useState<string>();
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState("");
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const send = useCommand();
   const { message } = App.useApp();
   const powerMode: PowerMode = s.power_mode ?? "auto";
@@ -211,25 +89,29 @@ export function Stage({
   const thermalLocked =
     s.hot ||
     s.state === "THERMAL_THROTTLE" ||
-    (s.temp_c != null && rack.temp_high_c != null && s.temp_c >= rack.temp_high_c);
+    (s.temp_c != null &&
+      rack.temp_high_c != null &&
+      s.temp_c >= rack.temp_high_c);
+
   useEffect(() => {
     setPowerError("");
   }, [s.slot_id, s.power_mode]);
+
   const switchPower = async (nextMode: PowerMode) => {
     if (disabled || powerBusy || nextMode === powerMode) return;
     setPowerBusy(true);
     setPowerError("");
     try {
       await request<Slot>(path + "/power", { mode: nextMode }, "PATCH");
-      message.success(`电源模式已切换为${powerModeLabel(nextMode)}`);
     } catch (e) {
-      const msg = (e as Error).message || "电源控制请求失败，请稍后重试";
+      const msg = (e as Error).message || "电源控制请求失败";
       setPowerError(msg);
       message.error(msg);
     } finally {
       setPowerBusy(false);
     }
   };
+
   const review = pending(run),
     step = run?.step;
   useEffect(() => {
@@ -238,17 +120,18 @@ export function Stage({
       show("叠图");
     }
   }, [review, step?.trace_id]);
+
   // 历史分镜始终可回看。实时模式下禁止沿用上一块布匹的手眼帧。
   const changed = s.carrier_changed_ms ?? 0;
   const recent = frames.filter((f) => f.ts_ms >= changed);
   const view =
     preferredView ||
-    ((changed || !autoCruise) && !review && !recent.some((f) => f.overlay_url)
-      ? "哨兵视角"
-      : "叠图");
+    (review ? "叠图" : "实时流");
   const compare = view === "前后对比";
-  const overhead = view === "哨兵视角";
-  const waiting = review && !selected && !compare && !overhead;
+  const liveStream = view === "实时流";
+  const handStream = view === "手眼流";
+  const isVideo = liveStream || handStream;
+  const waiting = review && !selected && !compare && !isVideo;
   const current =
     selected ||
     recent.find((f) => {
@@ -261,13 +144,8 @@ export function Stage({
     after = current?.after_url;
   const canCompare = compare && before && after;
   const projection = sentry?.slots.find((p) => p.slot_id === s.slot_id);
-  const image = overhead
-    ? sentry?.online &&
-      sentry.frame_id != null &&
-      (sentry.ts_ms ?? 0) >= changed &&
-      projection?.quad_px.length
-      ? "/api/v1" + path + "/sentry-crop.jpg?frame_id=" + sentry.frame_id
-      : undefined
+  const image = isVideo
+    ? undefined
     : view === "原图"
       ? current?.raw_url || before
       : waiting
@@ -275,33 +153,55 @@ export function Stage({
         : current?.overlay_url;
   const missing = compare
     ? selected
-      ? "此节点没有完整的动作前后帧，请选择已执行的动作"
+      ? "此节点没有完整的动作前后帧"
       : "还没有完整的动作前后帧"
-    : overhead
-      ? "等待哨兵取景或标定"
-      : step?.error || (selected ? "此节点没有对应画面" : "等待相机取景");
+    : step?.error || (selected ? "此节点没有对应画面" : "等待相机取景");
   const reading = frames.find((f) => f.survey)?.survey;
   const verified = recent.find((f) => f.verification)?.verification;
+  const diagIssue =
+    Boolean(verified && !verified.hit) ||
+    Boolean(s.drift || projection?.drift) ||
+    Boolean(projection?.occluded);
+  const showDiag = diagIssue || diagOpen;
   const decision = (action: string) =>
     send("/macros/" + run?.run_id + "/" + action, { trace_id: step?.trace_id });
   const coords = step?.intent?.pixel_xy || step?.intent?.start_px;
+
+  const selectedIndex = selected
+    ? frames.findIndex((f) => f.trace_id === selected.trace_id)
+    : -1;
+  const stepFrame = (delta: number) => {
+    if (!frames.length) return;
+    const nextIdx =
+      selectedIndex < 0 ? 0 : selectedIndex + delta;
+    if (nextIdx >= 0 && nextIdx < frames.length) {
+      choose(frames[nextIdx]);
+      if (liveStream) show("叠图");
+    }
+  };
+
   return (
     <main>
       <section className="focus">
         <div className="focusHead row">
-          <span className="deviceIndex">{s.slot_id.split("_").pop()}</span>
           <h2>{label(s)}</h2>
-          <span className="muted">
-            {kind(s)} / {cartridge(s)}
-          </span>
           <Tag
             bordered={false}
-            color={s.hot || s.faulted ? "red" : s.paused ? "default" : "green"}
+            color={
+              s.hot || s.faulted || s.drift
+                ? "red"
+                : review
+                  ? "orange"
+                  : s.paused
+                    ? "default"
+                    : "green"
+            }
           >
             {review ? "待审" : running ? "执行中" : status(s, standby)}
           </Tag>
           <span className="grow" />
           <Button
+            size="small"
             disabled={disabled}
             icon={s.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
             onClick={() => send(path + (s.paused ? "/resume" : "/pause"))}
@@ -311,41 +211,60 @@ export function Stage({
         </div>
         <div className="workspace">
           <div className="viewer">
-            <div className="row">
+            <div className="row viewerBar">
               <CameraOutlined />
-              <strong>{selected ? "历史回看" : "实时视口"}</strong>
+              <strong>{selected ? "历史回看" : "视口"}</strong>
+              {selected && (
+                <div className="row reviewNav">
+                  <Button
+                    size="small"
+                    aria-label="较新"
+                    icon={<LeftOutlined />}
+                    disabled={selectedIndex <= 0}
+                    onClick={() => stepFrame(-1)}
+                  />
+                  <Button
+                    size="small"
+                    aria-label="更早"
+                    icon={<RightOutlined />}
+                    disabled={
+                      selectedIndex < 0 || selectedIndex >= frames.length - 1
+                    }
+                    onClick={() => stepFrame(1)}
+                  />
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => {
+                      choose(undefined);
+                      if (review) show("叠图");
+                      else show("实时流");
+                    }}
+                  >
+                    回到实时
+                  </Button>
+                </div>
+              )}
               <span className="grow" />
               <Segmented
                 size="small"
-                options={["叠图", "原图", "前后对比", "哨兵视角"]}
+                options={["实时流", "手眼流", "叠图", "原图", "前后对比"]}
                 value={view}
                 onChange={(v) => {
                   show(v);
-                  if (v === "哨兵视角") choose(undefined);
+                  if (v === "实时流" || v === "手眼流") choose(undefined);
                 }}
               />
+              <Button
+                size="small"
+                data-testid="review-drawer-btn"
+                icon={<HistoryOutlined />}
+                onClick={() => setReviewOpen(true)}
+              >
+                回看 ({frames.length})
+              </Button>
             </div>
             <div className={"canvas " + (waiting ? "review" : "")}>
-              <span className="camLabel">
-                <i
-                  className={
-                    "dot " + (waiting ? "wait" : selected ? "neutral" : "ok")
-                  }
-                />
-                {overhead
-                  ? projection?.occluded
-                    ? "哨兵 · 有遮挡"
-                    : "高空哨兵"
-                  : waiting
-                    ? "待审预览"
-                    : selected
-                      ? "回看"
-                      : compare
-                        ? "最近完整动作"
-                        : running
-                          ? "取景中"
-                          : "最近一帧"}
-              </span>
               {canCompare ? (
                 <div className="pair">
                   {[before, after].map((src, i) => (
@@ -355,12 +274,31 @@ export function Stage({
                     </div>
                   ))}
                 </div>
+              ) : liveStream ? (
+                <LiveVideo
+                  key={"slot-" + s.slot_id}
+                  rackRoot={rackRoot}
+                  source="slot"
+                  slotId={s.slot_id}
+                  className="photo"
+                  alt="单机位实时视频流"
+                  testId="slot-live-video"
+                />
+              ) : handStream ? (
+                <LiveVideo
+                  key="hand"
+                  rackRoot={rackRoot}
+                  source="hand"
+                  className="photo handPhoto"
+                  alt="眼在手上实时视频流"
+                  testId="hand-live-video"
+                />
               ) : !compare && image && failure !== image ? (
                 <img
                   className="photo"
                   alt={
-                    overhead
-                      ? "单机位哨兵俯视"
+                    liveStream
+                      ? "单机位实时视频流"
                       : waiting
                         ? "拟执行目标"
                         : "机位画面"
@@ -379,39 +317,50 @@ export function Stage({
                   }
                 />
               )}
-              <small className="frameTime">
-                {overhead
-                  ? sentry?.ts_ms && clock(sentry.ts_ms)
-                  : current && clock(current.ts_ms)}
-              </small>
             </div>
             <div className="row imageNote">
               <AimOutlined />
               <span className="ellipsis">
-                {overhead
-                  ? "台面透视裁切"
-                  : waiting
-                    ? step?.description
-                    : current?.label || "暂无视觉动作"}
+                {liveStream
+                  ? projection?.occluded
+                    ? "实时流 · 横梁遮挡"
+                    : "实时流 · 间隔采样判别"
+                  : handStream
+                    ? "手眼流 · 眼在手上高清直连"
+                    : waiting
+                      ? `待审预览 · ${step?.description ?? ""}`
+                      : selected
+                        ? `回看 · ${selected.label}`
+                        : current?.label || "暂无视觉动作"}
               </span>
               <span className="grow" />
-              {overhead ? (
-                <small>#{sentry?.frame_id ?? "—"}</small>
+              {liveStream ? (
+                <small>
+                  #{sentry?.frame_id ?? "—"}
+                  {sentry?.ts_ms ? ` · ${clock(sentry.ts_ms)}` : ""}
+                </small>
+              ) : handStream ? (
+                <small>eye_in_hand</small>
               ) : coords && waiting ? (
                 <b>{coords.map(Math.round).join(", ")} px</b>
               ) : (
-                <small>{current?.duration_ms ?? "—"} ms</small>
+                <small>
+                  {current
+                    ? `${clock(current.ts_ms)} · ${current.duration_ms} ms`
+                    : "—"}
+                </small>
               )}
             </div>
           </div>
+
           <div className="metrics">
-            <div className="row">
+            <div className="row metricHead">
               <strong>
                 {run?.label ||
                   work?.label ||
                   (autoCruise && s.control_mode === "patrol"
                     ? "自动巡航"
-                    : "机位任务")}
+                    : "机位状态")}
               </strong>
               <span className="grow" />
               <span className={review ? "amber" : "blue"}>
@@ -430,6 +379,7 @@ export function Stage({
                         : "未就绪"}
               </span>
             </div>
+
             {run ? (
               <div className="progress">
                 <div className="row">
@@ -446,17 +396,20 @@ export function Stage({
                 <p>{step?.description}</p>
               </div>
             ) : (
-              <div className="counts">
-                <div>
-                  <span>已验收动作</span>
-                  <b>{s.completed}</b>
-                </div>
-                <div>
-                  <span>连续失败</span>
-                  <b>{s.failures}</b>
-                </div>
+              <div className="inlineStats row">
+                <span>
+                  已验收 <b>{s.completed}</b>
+                </span>
+                <span className="statSep">·</span>
+                <span>
+                  连续失败{" "}
+                  <b className={s.failures > 0 ? "bad" : undefined}>
+                    {s.failures}
+                  </b>
+                </span>
               </div>
             )}
+
             {review && (
               <div className="approval" role="region" aria-label="单步审批">
                 <b>{step?.error || "请核对拟执行目标"}</b>
@@ -510,6 +463,7 @@ export function Stage({
                 )}
               </div>
             )}
+
             {selected && (
               <div className="record">
                 {selected.error ||
@@ -518,82 +472,71 @@ export function Stage({
                 <small>{selected.trace_id}</small>
               </div>
             )}
-            <dl className="readings">
-              <dt>最近验收</dt>
-              <dd
-                className={verified?.hit ? "ok" : verified ? "bad" : undefined}
+
+            <div className={"diagBox" + (diagIssue ? " warn" : "")}>
+              <button
+                type="button"
+                className="diagToggle row"
+                aria-expanded={showDiag}
+                onClick={() => setDiagOpen(!diagOpen)}
               >
-                {verified ? (verified.hit ? "通过" : "未通过") : "—"}
-              </dd>
-              <dt>中心偏移</dt>
-              <dd>
-                {(projection?.delta_mm ?? reading?.delta_mm)?.toFixed(2) ?? "—"}{" "}
-                mm
-              </dd>
-              <dt>角度偏差</dt>
-              <dd>
-                {(projection?.yaw_deg ?? reading?.yaw_deg)?.toFixed(2) ?? "—"}°
-              </dd>
-              <dt>横梁遮挡</dt>
-              <dd className={projection?.occluded ? "amber" : undefined}>
-                {sentry?.online && projection
-                  ? projection.occluded
-                    ? "有遮挡"
-                    : "无遮挡"
-                  : "—"}
-              </dd>
-            </dl>
-            <div className="vitals">
-              <div className="vital">
+                <i className={"dot " + (diagIssue ? "wait" : "ok")} />
                 <span>
-                  <ThunderboltOutlined /> 电量 {s.charging ? "· 充电中" : ""}
+                  {diagIssue
+                    ? "视觉 / 标定存在异常"
+                    : "标定正常 · 无遮挡"}
                 </span>
-                <b>
-                  {s.battery_pct ?? "—"}
-                  <small> %</small>
-                </b>
-                <Trend data={history} metric="battery_pct" />
-              </div>
-              <div className="vital heat">
-                <span>
-                  <ExperimentOutlined /> 温度
-                </span>
-                <b>
-                  {s.temp_c?.toFixed(1) ?? "—"}
-                  <small> °C</small>
-                </b>
-                <Trend data={history} metric="temp_c" />
-              </div>
-            </div>
-            <div className="powerPanel">
-              <div className="row">
-                <ThunderboltOutlined className="blue" />
-                <strong>电源托管</strong>
                 <span className="grow" />
-                <Tag
-                  bordered={false}
-                  data-testid="power-mode-badge"
-                  color={
-                    powerMode === "force_on"
-                      ? "green"
-                      : powerMode === "force_off"
-                        ? "orange"
-                        : "blue"
-                  }
-                >
-                  {powerModeLabel(powerMode)}
-                </Tag>
-              </div>
-              <div className="row powerMeta">
-                <span>
-                  <i className={"dot " + (s.charging ? "ok" : "neutral")} />{" "}
-                  {s.charging ? "充电中" : "未充电"}
+                {showDiag ? <DownOutlined /> : <RightOutlined />}
+              </button>
+              {showDiag && (
+                <dl className="readings">
+                  <dt>最近验收</dt>
+                  <dd
+                    className={
+                      verified?.hit ? "ok" : verified ? "bad" : undefined
+                    }
+                  >
+                    {verified ? (verified.hit ? "通过" : "未通过") : "—"}
+                  </dd>
+                  <dt>中心偏移</dt>
+                  <dd>
+                    {(projection?.delta_mm ?? reading?.delta_mm)?.toFixed(2) ??
+                      "—"}{" "}
+                    mm
+                  </dd>
+                  <dt>角度偏差</dt>
+                  <dd>
+                    {(projection?.yaw_deg ?? reading?.yaw_deg)?.toFixed(2) ??
+                      "—"}
+                    °
+                  </dd>
+                  <dt>横梁遮挡</dt>
+                  <dd className={projection?.occluded ? "amber" : undefined}>
+                    {sentry?.online && projection
+                      ? projection.occluded
+                        ? "有遮挡"
+                        : "无遮挡"
+                      : "—"}
+                  </dd>
+                </dl>
+              )}
+            </div>
+
+            <div className="powerRow">
+              <div className="row powerTitle">
+                <strong>电源</strong>
+                <span className="powerNums">
+                  <ThunderboltOutlined className={s.charging ? "ok" : undefined} />
+                  {s.battery_pct ?? "—"}% ·{" "}
+                  <ExperimentOutlined />
+                  {s.temp_c?.toFixed(1) ?? "—"} °C
                 </span>
                 <span className="grow" />
                 {maxCharging != null && (
-                  <span>
+                  <small>
                     并发 {chargingCount}/{maxCharging}
-                  </span>
+                  </small>
                 )}
               </div>
               <div
@@ -612,7 +555,9 @@ export function Stage({
                 </button>
                 <Tooltip
                   title={
-                    thermalLocked ? "当前处于高温降载状态，禁止强制充电" : undefined
+                    thermalLocked
+                      ? "当前处于高温降载状态，禁止强制充电"
+                      : undefined
                   }
                 >
                   <span className="powerTipWrap">
@@ -623,7 +568,7 @@ export function Stage({
                       disabled={disabled || powerBusy || thermalLocked}
                       onClick={() => void switchPower("force_on")}
                     >
-                      强制充电
+                      强充
                     </button>
                   </span>
                 </Tooltip>
@@ -634,11 +579,11 @@ export function Stage({
                   disabled={disabled || powerBusy}
                   onClick={() => void switchPower("force_off")}
                 >
-                  停止充电
+                  停充
                 </button>
               </div>
               {rack.power_supported === false && (
-                <small className="powerNote">当前网关硬件不支持可控电源</small>
+                <small className="powerNote">当前网关不支持可控电源</small>
               )}
               {powerError && (
                 <div className="powerError" role="alert">
@@ -649,15 +594,66 @@ export function Stage({
           </div>
         </div>
       </section>
-      <Timeline
-        frames={frames}
-        selected={selected?.trace_id}
-        active={overhead ? undefined : current?.trace_id}
-        onChoose={(f) => {
-          choose(f);
-          if (overhead || (!f && review)) show("叠图");
-        }}
-      />
+
+      <Drawer
+        title={`分镜回看 · ${label(s)}（${frames.length}）`}
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        width={380}
+      >
+        {!frames.length ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="暂无动作记录，完成取景后将显示分镜"
+          />
+        ) : (
+          <div className="reviewList">
+            {frames.map((f) => {
+              const thumb = f.overlay_url || f.before_url || f.raw_url;
+              const isChosen = selected?.trace_id === f.trace_id;
+              return (
+                <button
+                  key={f.trace_id}
+                  type="button"
+                  className={"reviewItem" + (isChosen ? " chosen" : "")}
+                  onClick={() => {
+                    choose(f);
+                    if (liveStream) show("叠图");
+                    setReviewOpen(false);
+                  }}
+                >
+                  <div className="reviewThumb">
+                    {thumb ? (
+                      <img alt={f.label} loading="lazy" src={thumb} />
+                    ) : (
+                      <HistoryOutlined />
+                    )}
+                  </div>
+                  <div className="reviewMeta">
+                    <span className="row">
+                      <i
+                        className={
+                          "dot " +
+                          (f.status === "completed"
+                            ? "ok"
+                            : f.status === "awaiting_approval"
+                              ? "wait"
+                              : "neutral")
+                        }
+                      />
+                      <b className="ellipsis">{f.label}</b>
+                    </span>
+                    <small>
+                      {clock(f.ts_ms)} · {f.duration_ms} ms
+                    </small>
+                    {f.error && <small className="bad ellipsis">{f.error}</small>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Drawer>
     </main>
   );
 }

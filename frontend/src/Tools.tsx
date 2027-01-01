@@ -1,47 +1,43 @@
 import { useEffect, useState } from "react";
 import {
+  Alert,
   App,
   Button,
   Collapse,
+  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
+  Segmented,
   Select,
   Switch,
-  Segmented,
   Tag,
-  Alert,
-  Empty,
 } from "antd";
 import {
-  SendOutlined,
-  ArrowRightOutlined,
-  ToolOutlined,
-  AppstoreAddOutlined,
-  CheckCircleFilled,
-  CodeOutlined,
-  SwapOutlined,
-  RobotOutlined,
-  RightOutlined,
-  DownOutlined,
-  PlayCircleOutlined,
-  BlockOutlined,
-  EditOutlined,
   AimOutlined,
+  AppstoreAddOutlined,
+  BlockOutlined,
+  CheckCircleFilled,
+  DownOutlined,
+  EditOutlined,
+  PlayCircleOutlined,
+  RightOutlined,
+  SendOutlined,
+  SwapOutlined,
+  ToolOutlined,
 } from "@ant-design/icons";
 import { request, useCommand } from "./services/sse";
 import {
   cartridge,
-  kind,
   label,
   modes,
+  type Cloth,
+  type Goal,
+  type Run,
   type Schema,
   type Slot,
-  type Goal,
   type Template,
-  type Cloth,
-  type Run,
 } from "./services/types";
 
 type Props = {
@@ -122,37 +118,63 @@ function Mount({
   const [selected, select] = useState("");
   const [route, pick] = useState("");
   const [posting, pending] = useState(false);
+  const [mountError, setMountError] = useState("");
   const [form] = Form.useForm();
-  const send = useCommand();
   const cloth = selected
     ? cloths.find((c) => clothKey(c) === selected)
     : cloths[0];
+  const currentKey = cloth ? clothKey(cloth) : "";
   const unlisted =
     cloth?.slot_bindings.length && !cloth.slot_bindings.includes(s.slot_id);
-  const mount = async ({
-    seed,
-    ...params
-  }: {
-    seed: number;
-    [key: string]: number | string;
-  }) => {
-    if (!cloth || posting || busy || disabled) return;
+
+  useEffect(() => {
+    form.resetFields();
+    form.setFieldsValue({ seed: 42 });
+    setMountError("");
+  }, [currentKey, form]);
+
+  const handleConfirm = async () => {
+    if (!cloth || posting || disabled) return;
+    if (busy) {
+      setMountError("当前机位忙碌中，请等待动作结束或先停止巡航");
+      return;
+    }
+    setMountError("");
+    let values: { seed: number; [key: string]: unknown };
+    try {
+      values = await form.validateFields();
+    } catch {
+      return;
+    }
+    const { seed, ...rawParams } = values;
+    const required = new Set(cloth.params_schema.required ?? []);
+    const params: Record<string, string | number | boolean> = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      if (v === undefined || v === null) continue;
+      if (typeof v === "string" && v === "" && !required.has(k)) continue;
+      params[k] = v as string | number | boolean;
+    }
     pending(true);
-    const response = await send(
-      path + "/mount-cloth",
-      {
-        provider_id: cloth.provider_id,
-        cloth_id: cloth.cloth_id,
-        route: route || cloth.default_route,
-        seed,
-        params,
-      },
-      "POST",
-      "已挂载 " + cloth.label,
-    );
-    pending(false);
-    if (response) close();
+    try {
+      await request<Slot>(
+        path + "/mount-cloth",
+        {
+          provider_id: cloth.provider_id,
+          cloth_id: cloth.cloth_id,
+          route: route || cloth.default_route,
+          seed: seed ?? 42,
+          params,
+        },
+        "POST",
+      );
+      close();
+    } catch (e) {
+      setMountError((e as Error).message || "挂载请求失败，请稍后重试");
+    } finally {
+      pending(false);
+    }
   };
+
   return (
     <Modal
       title={"挂载魔法布　/　" + label(s)}
@@ -163,7 +185,7 @@ function Mount({
       cancelText="取消"
       confirmLoading={posting}
       onCancel={close}
-      onOk={() => form.submit()}
+      onOk={() => void handleConfirm()}
       okButtonProps={{ disabled: disabled || busy || !cloth }}
       closable={!posting}
       maskClosable={!posting}
@@ -200,16 +222,23 @@ function Mount({
           </div>
           {cloth ? (
             <Form
-              key={clothKey(cloth)}
               form={form}
               layout="vertical"
               requiredMark={false}
               preserve={false}
               disabled={posting}
-              onFinish={mount}
+              onFinish={() => void handleConfirm()}
             >
               <strong>{cloth.label}</strong>
               <p className="hint">{cloth.description || cloth.provider_id}</p>
+              {mountError && (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 8 }}
+                  message={mountError}
+                />
+              )}
               {!!unlisted && (
                 <Alert
                   type="warning"
@@ -287,43 +316,29 @@ function Carrier(props: Props) {
     const result = await send<Slot>(path + "/mount-cloth", {}, "DELETE");
     if (result?.paused)
       message.warning("已恢复默认档案，机位已暂停，请核对设备画面再恢复");
-    else if (result) message.success("已恢复默认档案");
     pending(false);
   };
   return (
     <section className="carrier">
       <div className="row sectionTitle">
         <BlockOutlined />
-        <strong>当前运行载体</strong>
+        <strong>载体</strong>
         <span className="grow" />
-        <Tag color={mounted ? "cyan" : "blue"} bordered={false}>
-          {kind(s)}
-        </Tag>
+        <small>{s.cartridge_id}</small>
       </div>
-      <div className="cartridge">
-        <div className="row">
-          <i className={"dot " + (mounted && !current ? "neutral" : "ok")} />
-          <b>{current?.label || cartridge(s)}</b>
-          <span className="grow" />
-          <small>{s.cartridge_id}</small>
-        </div>
+      <div className="carrierRow row">
+        <i className={"dot " + (mounted && !current ? "neutral" : "ok")} />
+        <b className="ellipsis">{current?.label || cartridge(s)}</b>
         {mounted && (
-          <small>
-            {current?.provider_name || s.cloth_provider_id + " · 离线"}
-            <br />
-            路由 {s.cloth_route}　seed {s.cloth_seed}
-            {Object.entries(s.cloth_params).map(([key, value]) => (
-              <span key={key}>
-                {" · "}
-                {key} {value}
-              </span>
-            ))}
+          <small className="ellipsis">
+            {s.cloth_route} · seed {s.cloth_seed}
           </small>
         )}
       </div>
       <div className="row">
         <Button
           block
+          size="small"
           icon={mounted ? <SwapOutlined /> : <AppstoreAddOutlined />}
           data-testid="mount-cloth"
           disabled={disabled || posting}
@@ -333,13 +348,14 @@ function Carrier(props: Props) {
         </Button>
         {mounted && (
           <Button
+            size="small"
             data-testid="unmount-cloth"
             type="text"
             disabled={disabled || busy}
             loading={posting}
             onClick={unmount}
           >
-            卸载恢复默认
+            卸载
           </Button>
         )}
       </div>
@@ -348,11 +364,9 @@ function Carrier(props: Props) {
   );
 }
 
-function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
+function Launch({ s, path, disabled, ready, run, cloths }: Props) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [skill, select] = useState("");
-  const [text, write] = useState("");
-  const [goal, preview] = useState<Goal>();
   const [posting, pending] = useState(false);
   const [saving, setSaving] = useState(false);
   const send = useCommand();
@@ -388,17 +402,13 @@ function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
   const issue = async (g: Goal) => {
     if (posting || blocked) return;
     pending(true);
-    const response = await send(path + "/macros", g, "POST", "宏已加入队列");
+    await send(path + "/macros", g, "POST");
     pending(false);
-    if (response) preview(undefined);
   };
-  const parse = async () =>
-    preview(await send<Goal>("/macros/parse", { ...profile, text }));
   return (
     <section>
       <div className="row sectionTitle">
-        <RobotOutlined />
-        <strong>给 Agent 下指令</strong>
+        <strong>机位指令</strong>
         <span className="grow" />
         {s.target_kind === "web_mock" ? (
           <Segmented<Slot["control_mode"]>
@@ -407,16 +417,17 @@ function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
             value={s.control_mode}
             onChange={(control_mode) => change({ control_mode })}
             options={[
-              { value: "patrol", label: "允许巡航" },
-              { value: "macro", label: "宏接管" },
+              { value: "patrol", label: "参与自动" },
+              { value: "macro", label: "仅人工" },
             ]}
           />
         ) : (
-          <Tag bordered={false}>宏接管</Tag>
+          <Tag bordered={false}>仅人工</Tag>
         )}
       </div>
       <Segmented
         block
+        size="small"
         value={run?.execution_mode || s.default_execution_mode}
         disabled={disabled || saving}
         options={modes}
@@ -424,15 +435,9 @@ function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
           change({ default_execution_mode })
         }
       />
-      <small className="strategyNote">
-        {run?.status === "AWAITING_APPROVAL"
-          ? "当前步骤仍需放行，策略变更对后续步骤生效"
-          : s.control_mode === "macro"
-            ? "仅执行下发的指令与手控操作"
-            : autoCruise
-              ? "手动指令优先，完成后继续自动巡航"
-              : "自动巡航已关，可直接下达指令，完成后待命"}
-      </small>
+      {run?.status === "AWAITING_APPROVAL" && (
+        <small className="strategyNote">策略变更对后续步骤生效</small>
+      )}
       <div className="commands">
         {templates.map((t) => (
           <div
@@ -468,6 +473,7 @@ function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
                   <Parameters schema={t.parameters} />
                   <Button
                     type="primary"
+                    size="small"
                     loading={posting}
                     htmlType="submit"
                     block
@@ -482,45 +488,6 @@ function Launch({ s, path, disabled, ready, run, cloths, autoCruise }: Props) {
         ))}
         {!templates.length && <small>当前载体暂无可用指令</small>}
       </div>
-      <div className="row natural">
-        <CodeOutlined className="blue" />
-        <strong>自然语言指令</strong>
-      </div>
-      <Input.TextArea
-        value={text}
-        onChange={(e) => write(e.target.value)}
-        rows={2}
-        maxLength={640}
-        placeholder={
-          s.target_kind !== "web_mock"
-            ? "描述要执行的操作，先预览再下发"
-            : s.cartridge_id === "target_grid"
-              ? "例如，连击 3 次靶心"
-              : "例如，浏览 3 屏并互动"
-        }
-      />
-      <Button
-        className="parse"
-        block
-        icon={<ArrowRightOutlined />}
-        iconPosition="end"
-        disabled={!text.trim()}
-        onClick={parse}
-      >
-        解析预览
-      </Button>
-      <Modal
-        title="确认宏目标"
-        open={!!goal}
-        onCancel={() => preview(undefined)}
-        okText="确认加入队列"
-        okButtonProps={{ disabled: blocked }}
-        confirmLoading={posting}
-        onOk={() => goal && issue(goal)}
-      >
-        {s.slot_id} / {templates.find((t) => t.skill === goal?.skill)?.label}
-        <pre>{JSON.stringify(goal, null, 2)}</pre>
-      </Modal>
     </section>
   );
 }
@@ -543,7 +510,6 @@ function Manual({ s, path, disabled, ready, busy }: Props) {
           ),
           children: (
             <>
-              <p className="hint">手控直接执行，请先核对机位与画面。</p>
               <div className="debug">
                 {["target_grid", "feed_scroll", "recalibrate"].map((p, i) => (
                   <Button
@@ -555,7 +521,6 @@ function Manual({ s, path, disabled, ready, busy }: Props) {
                         path + "/tasks",
                         i === 2 ? { kind: p } : { policy: p },
                         "POST",
-                        "手控任务已加入队列",
                       )
                     }
                   >
@@ -565,6 +530,7 @@ function Manual({ s, path, disabled, ready, busy }: Props) {
               </div>
               <div className="row rename">
                 <Input
+                  size="small"
                   aria-label="机位名称"
                   value={name}
                   onChange={(e) => write(e.target.value)}
@@ -572,6 +538,7 @@ function Manual({ s, path, disabled, ready, busy }: Props) {
                   placeholder={s.slot_id}
                 />
                 <Button
+                  size="small"
                   icon={<EditOutlined />}
                   disabled={disabled || name === s.display_label}
                   onClick={() =>
@@ -579,11 +546,10 @@ function Manual({ s, path, disabled, ready, busy }: Props) {
                       path + "/profile",
                       { display_label: name.trim() },
                       "PATCH",
-                      "已更新机位名称",
                     )
                   }
                 >
-                  重命名机位
+                  改名
                 </Button>
               </div>
             </>

@@ -97,3 +97,10 @@
 - 关闭巡航撤回后台队列，允许当前原子动作收尾。显式宏、手控和全景巡检保留同柜仲裁。待命重启时旧排队宏转为待审，人工重算才会重新观察。
 - 待命只读网关，不自动充电、重标定或复位。首轮八机测试发现软暂停时普通告警的原有复位流程被额外阻断。恢复巡航已开启时的原行为，并保留关闭巡航时的只读限制。人工急停始终锁定到手动复位。
 - 冷启动 UI 回归改为等待五条手控分镜到达。无头浏览器三次检查发现安全下拉菜单在视口外，等待对话框关闭、按角色定位和更换对齐方向均未解决。停止使用该下拉组件，改用顶栏内直接定位的 Ant Design Menu。
+
+## P1 启动决策（2027-01-01）
+- 按 P1→P4 分阶段推进，一次只做一阶段，不设兼容开关，废弃功能连根拔起。
+- `close_button()` 迁入 `src/weaver/vision/popup.py`；删除 `loop/brain.py`、`clients/ark.py`、`vision/fallback.py`、`ops/emergency_purge.py`；拔除 `MacroParser`/`RuleParser`/`/macros/parse`、`emergency-purge`、`telemetry-history`。
+- LLM 客户端按通讯协议（`openai_compatible`/`anthropic`/`gemini`/`mock`）与能力声明解耦，纯 `httpx` 实现，零厂商 SDK 绑死；角色路由与环境变量快捷配置均不把密钥写入文件或前端响应。
+- 视频流体验与后端观测解耦：新增 `sentry/stream.mjpg` 与 `slots/{slot_id}/stream.mjpg` 代理上游 MJPEG（无流时回退哨兵缓存帧），后台 `sentry_hz` 间隔采样不变。
+- 控制台保留 Ant Design 5 风格，去 AI 味、零成功 toast、零机器人浮球、零滚动条（1600×980 与 1440×900）；顶栏单一命令输入条（`CommandBar`），任务队列收进 Modal，历史分镜收进 `回看` Drawer，电源与温度合并为紧凑单行。

@@ -1,35 +1,43 @@
-# PLAN.md - 多机调度与 Web 管理面分阶段路线（M6 -> M11）
+# PLAN.md - Weaver 全局大脑分阶段实施路线（P1 -> P4）
 
-## M6：上游只读核对、依赖扩展与 SQLite 持久化
-1. 只读核对 `../loom-gateway`（电源/遥测/复位接口及 WS 事件格式）与 `../virtual-loom-3d`（多槽位启动与混配方式）。若上游未实现电源控制路由，在 `GatewayClient` 中实现能力探测与 `404/405/501` 优雅降级，严禁修改上游。
-2. 在 `pyproject.toml` 增补 `aiosqlite`、`fastapi`、`uvicorn`；扩展配置（支持 `WEAVER_API_PORT`、`LOOM_GATEWAY_URL` 等环境变量优先覆盖，兼容平级 `../loom-workspace`）。
-3. 实现 `src/weaver/storage/store.py`（SQLite 异步持久化）及完整单测。
+## 总原则
+- **内核丰富、交互收敛**：底层执行内核（仲裁器、调度器、FSM、温控、熔断、标定）保持 100% 确定性安全兜底；界面保留 Ant Design 5 风格，去 AI 味、零聊天抽屉、尽量零滚动条。
+- **连根拔起、不留包袱**：不再保留废弃功能的兼容代码或开关；每阶段合入即生效，一次只做一个阶段，签收后进下一阶段。
+- **LLM 协议无关可配置**：统一走 `weaver/clients/llm.py`（`openai_compatible` / `anthropic` / `gemini` / `mock`），支持能力声明、角色路由与故障回退。
 
-## M7：多槽位独立 FSM 与机柜仲裁器
-1. 实现 `src/weaver/scheduler/fsm.py`（状态：`IDLE / ACTIVE_SESSION / COOLDOWN / CALIBRATION_DRIFT / THERMAL_THROTTLE / PAUSED / FAULTED`），确保单槽漂移重标定或故障完全隔离。
-2. 实现 `src/weaver/scheduler/arbiter.py`（按 `rack_id` 独享异步锁，杜绝内部并发撞 `409 RACK_BUSY`，支持 `CRITICAL > HIGH > NORMAL` 优先级抢占）。
-3. 编写 `tests/test_slot_fsm_and_arbiter.py` 验证隔离性与抢占顺序。
+## P1：控制台整体减法 + 视频流体验优化 + 后端清旧与可配置 LLM 底座（当前阶段）
+1. **后端连根清理**：
+   - 将 `close_button()` 迁入 `src/weaver/vision/popup.py` 并更新 `macros/review.py`。
+   - 删除 `src/weaver/loop/brain.py`、`src/weaver/clients/ark.py`、`src/weaver/vision/fallback.py`。
+   - 拔除 `#R5`：`MacroParser`、`RuleParser`、`MacroEngine.parse`、`POST /api/v1/macros/parse`。
+   - 拔除 `#H7`：`src/weaver/ops/emergency_purge.py`、`POST .../emergency-purge` 与能力标志。
+   - 拔除 `#M6`：`GET .../telemetry-history`、`StateStore.history`、`timeline.history`。
+2. **后端新底座**：
+   - `config.py` 新增 `LLMConfig`（`providers / models / routing`）及环境变量极简入口。
+   - 新增纯 `httpx` 多协议 `src/weaver/clients/llm.py`（4 协议适配、能力自适应、角色路由、预算统计入库）。
+   - `storage/store.py` 增量建表：`missions`、`brain_decisions`、`brain_proposals`、`tuning_experiments`、`llm_usage`。
+   - 新增 `RunMode` 三档契约（`standby / cruise / autopilot`）与 `POST /api/v1/racks/{rack_id}/mode`（P1 中 `autopilot` 返回 409）。
+   - 新增 `GET /api/v1/brain/models`（仅返回脱敏模型目录与能力）。
+   - 新增双路 MJPEG 视频流：`GET .../sentry/stream.mjpg` 与 `GET .../slots/{slot_id}/stream.mjpg`（代理上游流，无流时自动回退哨兵缓存帧），保持后台 `sentry_hz` 间隔采样与观测解耦。
+   - `loom-workspace/scripts/config.py` 将无头虚拟相机默认帧率提升至 10 FPS（可由 `LOOM_VIRTUAL_CAMERA_FPS` 覆盖），`.env.example` 补充厂商无关 LLM 变量示例。
+3. **前端整体减法与视频流体验**：
+   - 顶栏：单机柜纯文本、状态去重、唯一命令输入条（`CommandBar`，支持快捷跳转/宏就地一行确认/常用操作）、`队列` Modal 按钮、三段模式切换（`待命 / 巡航 / 托管`）、安全菜单仅保留软暂停。
+   - 左侧栏：单行 `全景台面`、删除冗余标题、8 机位压缩为 2 行（无进度条与 `web_mock` 标签）。
+   - 中间主舞台：单行机位头、实时 MJPEG 视频流（去除画面左上角遮挡浮标）、右上角 `回看 (N)` 打开抽屉替代常驻时间轴、空闲单行统计、视觉诊断正常折叠/异常展开、电量/温度/控制合并为紧凑 `电源` 行（删除折线图）。
+   - 右侧操作栏：压扁载体区、去机器人图标与 AI 文案（`机位指令` / `参与自动 / 仅人工` / `单步 / 半托管 / 全托管`）、移除自然语言文本框与 JSON 弹窗。
+   - 全景哨兵：去掉右侧栏与重复魔法布服务列表，3 个图层开关收进顶栏，全宽显示实时 MJPEG 俯视图。
+   - 底栏：合并 `链路正常`（异常点名）+ 龙门坐标 + 魔法布服务 + 多机时间泳道。
+   - 全局：移除所有成功类 `message.success` toast，清零 `.floating`/`.bubble`/`.bot` 及死 CSS，1600×980 与 1440×900 尽量零滚动条。
+4. **验收与双模型实证**：
+   - 离线单测 + Playwright E2E + 6 张基准截图落盘至 `artifacts/p1_baseline/`。
+   - 同一套 `LLMRouter` 仅改配置分别通过火山方舟（`openai_compatible`）与 Colab T4 开源视觉模型验证（用完即停，零残留）。
 
-## M8：抗全局互斥调度器（AntiMutexScheduler）
-1. 实现 `src/weaver/scheduler/anti_mutex.py`：
-   - 活跃子集控并发（默认 8 槽位中保持 2~3 台活跃并轮换）。
-   - 会话突发优先（单机连续 2~4 步自然操作，打破 1->2->...->8 接力棒波形）。
-   - 跨槽位非均匀退避（高于纯空移下界，支持固定 `seed` 复现）。
-   - 新鲜度门禁（排队超过 `max_intent_age_ms=2000ms` 丢弃旧坐标并强制重新观察）。
-2. 编写 `tests/test_anti_mutex_scheduler.py`，用确定性种子输出并断言统计指标。
+## P2：影子大脑（只观测、只记录、零控制写入）
+- 事件防抖合并与低频心跳、自然语言 → 顶栏就地一行 Mission 确认、多机泳道决策行（单句理由）。
+- 在 `dev` 8 槽栈挂真实模型连续运行 ≥ 2 小时，零控制副作用，抽查签收。
 
-## M9：能源温控守护与告警熔断器
-1. 实现 `src/weaver/ops/power_thermal.py`（30%–80% 滞回充电、同柜最大并发充电数限制、>=42°C 停充休眠 / <=36°C 恢复）与 `src/weaver/ops/circuit_breaker.py`（`hardware.alarm` / `409 RACK_ALARMED` 立即冻结 → 有限次 `POST .../reset` 受控复位 → 连续失败进入 `CIRCUIT_OPEN` 熔断）。
-2. 补齐 WS 遥测消费与断线重连，编写 `tests/test_power_thermal_and_breaker.py` 覆盖全分支。
+## P3：分级托管闭环（放开控制面执行权 + 按需看图 + 精细让权）
+- 开启 `Autopilot`、经 `RackArbiter` 仲裁的只读近拍 `inspect_slot`、单槽人工抢占让权、按需 VLM 代审 `hitl_assisted` 与高风险提案并入队列。
 
-## M10：多机编排运行时、`:8790` FastAPI、单页 Web 控制台与 CLI
-1. 实现 `src/weaver/runtime/orchestrator.py`，串联 WS 监听、Tier 0 哨兵、调度器、仲裁器、执行闭环与运维守护。
-2. 实现 `src/weaver/api/app.py`（默认 `127.0.0.1:8790`）：
-   - REST 接口：`/health`、`/api/v1/racks`、`/api/v1/racks/{rack_id}`、`/slots`、`pause/resume`（机柜与单槽）、`reset-breaker`、`/tasks` 任务注入、`/api/v1/traces`、`/api/v1/slots/{slot_id}/latest-overlay.png` 与 `/api/v1/traces/{trace_id}/artifacts/{filename}`（严格防路径穿越）。
-   - 零构建 Web 控制台（`GET /`）：单文件纯原生 HTML/CSS/JS（不依赖外网 CDN），支持展示机柜熔断态与队列、8 槽位卡片（状态/电量/温度/最近 trace）、启停按钮、注入测试任务、解除熔断、刷新查看最新视觉叠图。
-3. 扩展 `src/weaver/cli.py` 新增 `weaver serve`，编写 `tests/test_admin_api.py`（覆盖全部 API、安全路径校验与 Web 页面返回）。
-
-## M11：8 槽位 E2E 验收、真实 3D 联调与晨报收口
-1. 编写并跑通 `tests/test_phase2_multi_slot_e2e_mock.py`：8 槽位混跑 `target_grid` 与 `feed_scroll`，单次连续运行覆盖零内部 409、高优抢占、单槽漂移自愈隔离、30%~80% 错峰充放电、超温休眠恢复、告警复位与彻底熔断、`:8790` API 与叠图拉取。
-2. 新增 `scripts/acceptance_phase2.py` 与 `scripts/virtual.ps1 -Headless -Scenario phase2`（测试脚本与业务代码严格隔离，避免冲突占用已运行的本地端口），实跑真实 `virtual-loom-3d` + `loom-gateway` 多槽位联调并记录实测数据。
-3. 编写离线一键复验脚本 `scripts/verify_multislot.ps1`，更新 `README.md`、`docs/ARCHITECTURE.md`、`docs/DEV_PLAN.md`，输出 `reports/multislot_summary.md` 并最终提交。
+## P4：考场（`loom-arena`）受控闭环调参
+- `exam` 模式注入 `arena_url`、调度参数运行时热调与安全区间夹紧回滚、Gateway `options.profile` 透传、受控分段实验。

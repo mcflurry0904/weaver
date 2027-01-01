@@ -7,7 +7,6 @@ from weaver.models import CalibrationPoints, CameraFrame, ScreenObservation, Slo
 from weaver.policies.web_mock_feed import FeedPolicy
 from weaver.policies.web_mock_target import TargetPolicy
 from weaver.vision.analyzer import ScreenAnalyzer, find_target, hand_projection
-from weaver.vision.fallback import NullProvider
 from weaver.vision.geometry import homography, rectangle
 
 
@@ -54,7 +53,6 @@ async def test_target(slot):
     assert not policy.verify(before, analyzer.analyze(frame(image), slot))
     cv2.circle(image, (162, 419), 10, (38, 38, 220), -1)
     assert not policy.verify(before, analyzer.analyze(frame(image), slot))
-    assert await NullProvider().suggest(before) is None
     assert FeedPolicy().decide(before, slot) is None
 
 

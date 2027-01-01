@@ -8,7 +8,7 @@ from ..scheduler.arbiter import Work
 from ..scheduler.fsm import SlotStateMachine
 from ..storage.store import StateStore
 from .models import Decision, HitlDecision, MacroGoal, MacroRun
-from .skills import VISUAL_SKILLS, MacroParser, RuleParser, cloth_steps, registry
+from .skills import VISUAL_SKILLS, cloth_steps, registry
 
 
 class Conflict(ValueError):
@@ -22,14 +22,12 @@ class MacroEngine:
         self,
         rack: str,
         store: StateStore,
-        parser: MacroParser | None = None,
         *,
         cloths: ProviderRegistry | None = None,
     ):
         self.cloths = cloths
         self.rack = rack
         self.store = store
-        self.parser = parser or RuleParser()
         self.queue: dict[str, MacroRun] = {}
         self.emit: Callable[[str, str, dict[str, Any]], None] = lambda *_: None
         self.position = 0
@@ -93,17 +91,6 @@ class MacroEngine:
         if len(matches) != 1:
             raise ValueError("请确认服务在线，并指定唯一的服务、布匹和技能")
         return matches[0]
-
-    async def parse(
-        self, text: str, kind: str | None, cartridge: str | None, provider: str | None
-    ) -> MacroGoal:
-        goal = await self.parser.parse(text)
-        if kind == "magic_cloth":
-            skill = self.cloth_skill(goal.skill, cartridge, provider)
-            cloth_steps(skill, goal)
-        else:
-            registry.validate(goal, kind, cartridge)
-        return goal
 
     async def enqueue(
         self, slot: SlotSnapshot, goal: MacroGoal, mode: ExecutionMode | None = None

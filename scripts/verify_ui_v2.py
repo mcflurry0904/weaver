@@ -35,6 +35,59 @@ async def cloth_service(client):
     source = ROOT.parent / "magic-cloth"
     if not (source / "service" / "app.py").is_file():
         raise RuntimeError("UI 联调需要同级目录 ../magic-cloth/service")
+    mc_py = source / "pipeline" / ".venv" / "Scripts" / "python.exe"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        mc_port = sock.getsockname()[1]
+    if mc_py.is_file():
+        cfg_file = Path(tempfile.gettempdir()) / f"weaver_ui_cloth_{mc_port}.yaml"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "host": "127.0.0.1",
+                    "port": mc_port,
+                    "weaver_url": str(client.base_url),
+                    "heartbeat_interval_s": 1,
+                    "slot_bindings": {key: {"backend": "mock"} for key in KEYS},
+                }
+            ),
+            encoding="utf8",
+        )
+        proc = await asyncio.create_subprocess_exec(
+            str(mc_py),
+            "-B",
+            "-m",
+            "service",
+            "serve",
+            "--config",
+            str(cfg_file),
+            cwd=source,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(25):
+                while not (
+                    providers := (await client.get(PROVIDERS)).raise_for_status().json()
+                ):
+                    if proc.returncode is not None:
+                        raise RuntimeError("magic-cloth 提前退出")
+                    await asyncio.sleep(0.15)
+            assert len(providers) == 1 and providers[0]["online"]
+            yield
+            renewed = (await client.get(PROVIDERS)).raise_for_status().json()[0]
+            assert renewed["online"] and renewed["expires_at_ms"] > providers[0]["expires_at_ms"]
+        finally:
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+            cfg_file.unlink(missing_ok=True)
+        print(json.dumps(dict(provider=providers[0]["provider_id"], heartbeat=True, mode="subprocess")))
+        return
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(source))
     try:
@@ -117,6 +170,32 @@ class Demo(Matrix):
                 self.hand_image(key), (r - x + 1, b - y + 1), interpolation=cv2.INTER_AREA
             )
         return image
+
+    async def mjpeg(self, req):
+        name = req.match_info["name"]
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+                "Cache-Control": "no-store",
+            },
+        )
+        await resp.prepare(req)
+        try:
+            while True:
+                raw = self.sentry_image() if name == "sentry" else self.hand_image(KEYS[0])
+                ok, jpg = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok:
+                    data = jpg.tobytes()
+                    header = (
+                        b"--frame\r\nContent-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(data)}\r\n\r\n".encode("ascii")
+                    )
+                    await resp.write(header + data + b"\r\n")
+                await asyncio.sleep(0.25)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        return resp
 
     async def rest(self, req):
         path = req.match_info["path"]
@@ -301,6 +380,7 @@ async def main():
     app.router.add_get("/ws/v1/racks/rack_01/events", gw.events)
     app.router.add_route("*", BASE + "/{path:.*}", gw.rest)
     app.router.add_get("/api/cameras/{name}/snapshot.jpg", gw.snapshot)
+    app.router.add_get("/api/cameras/{name}/stream.mjpg", gw.mjpeg)
     async with TestServer(app) as server:
         gw.url = str(server.make_url("/")).rstrip("/")
         with tempfile.TemporaryDirectory(dir=ROOT / "artifacts") as folder:

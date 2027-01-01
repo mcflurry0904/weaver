@@ -10,7 +10,6 @@ from ..clients.camera import now_ms
 from ..macros.engine import Conflict
 from ..macros.models import MacroGoal, MacroRun
 from ..models import Contract, ControlMode, ExecutionMode, SlotSnapshot, TargetKind
-from ..ops.emergency_purge import EmergencyPurgeHook, UnarmedPurgeHook
 from ..runtime.orchestrator import MultiSlotOrchestrator
 from .cloths import cloth_routes
 from .sentry import sentry_routes
@@ -26,13 +25,6 @@ class Profile(Contract):
     target_kind: TargetKind | None = None
     default_execution_mode: ExecutionMode | None = None
     control_mode: ControlMode | None = None
-
-
-class Parse(Contract):
-    text: str = Field(min_length=1, max_length=640)
-    target_kind: TargetKind | None = None
-    cartridge_id: str | None = None
-    provider_id: str | None = None
 
 
 class Mode(Contract):
@@ -58,7 +50,6 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
     root = "/api/v1/racks/{rack_id}"
     single = root + "/slots/{slot_id}"
     macros = "/api/v1/macros"
-    purge: EmergencyPurgeHook = UnarmedPurgeHook()
 
     def check(rack_id: str, slot_id: str | None = None) -> None:
         if rack_id != rt.rack or slot_id is not None and slot_id not in rt.slots:
@@ -88,15 +79,6 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
         provider_id: str | None = None,
     ) -> list[dict[str, Any]]:
         return rt.macros.catalog(target_kind, cartridge_id, provider_id)
-
-    @app.post(macros + "/parse")
-    async def parse(body: Parse) -> MacroGoal:
-        try:
-            return await rt.macros.parse(
-                body.text, body.target_kind, body.cartridge_id, body.provider_id
-            )
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
 
     @app.get(root + "/macros")
     async def queue(rack_id: str, slot_id: str | None = None) -> list[dict[str, Any]]:
@@ -231,19 +213,14 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
     @app.get("/api/v1/system/capabilities")
     async def capabilities() -> dict[str, Any]:
         return dict(
-            emergency_purge=dict(armed=purge.armed, status="reserved"),
             hardware_estop=True,
             sse=True,
+            video_stream=True,
         )
 
-    @app.post(root + "/emergency-purge")
-    async def reserved(rack_id: str) -> JSONResponse:
-        check(rack_id)
-        try:
-            await purge.invoke(rack_id)
-        except NotImplementedError as exc:
-            return JSONResponse({"code": "NOT_ARMED", "detail": str(exc)}, status_code=501)
-        return JSONResponse({})
+    @app.get("/api/v1/brain/models")
+    async def brain_models() -> dict[str, Any]:
+        return rt.llm.describe()
 
     @app.get(single + "/timeline")
     async def timeline(
@@ -251,13 +228,6 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
     ) -> list[dict[str, Any]]:
         check(rack_id, slot_id)
         return await rt.store.timeline(rack_id, slot_id, limit)
-
-    @app.get(single + "/telemetry-history")
-    async def history(
-        rack_id: str, slot_id: str, limit: int = Query(120, ge=1, le=500)
-    ) -> list[dict[str, Any]]:
-        check(rack_id, slot_id)
-        return await rt.store.history(rack_id, slot_id, limit)
 
     @app.get(root + "/swimlane")
     async def swimlane(

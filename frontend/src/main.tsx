@@ -2,50 +2,50 @@ import { createRoot } from "react-dom/client";
 import { useState, useEffect, useRef } from "react";
 import {
   App,
-  ConfigProvider,
   Button,
-  Menu,
-  Input,
-  Modal,
-  Select,
-  Alert,
+  ConfigProvider,
   Empty,
+  Input,
+  Menu,
+  Modal,
+  Segmented,
+  Select,
+  Tooltip,
+  Alert,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import {
-  ApiOutlined,
-  PauseOutlined,
   CaretRightOutlined,
-  ExclamationCircleFilled,
-  LockOutlined,
-  MoreOutlined,
-  StopFilled,
   ClusterOutlined,
-  AppstoreOutlined,
-  ThunderboltOutlined,
+  ExclamationCircleFilled,
   ExperimentOutlined,
+  MoreOutlined,
+  PauseOutlined,
+  StopFilled,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { request, useCockpit, useCommand } from "./services/sse";
 import {
   cartridge,
   label,
   status,
-  kind,
   pending,
   explicit,
   type Rack,
   type Run,
+  type RunMode,
   type Slot,
   type Snapshot,
   type Sentry,
 } from "./services/types";
+import { CommandBar } from "./CommandBar";
 import { Stage } from "./Stage";
 import { Tools } from "./Tools";
-import { Queue, Swimlane } from "./Queue";
+import { QueueButton, QueueModal, Swimlane } from "./Queue";
 import { SentryView, Providers, SentryEntry, sentryRate } from "./Sentry";
 import "./style.css";
 
-function rackMode(
+function rackHealth(
   rack: Rack | undefined,
   live: boolean,
   jobs: Run[],
@@ -53,17 +53,15 @@ function rackMode(
   if (!rack || !live) return ["同步中", "waiting"];
   if (rack.breaker !== "CLOSED") return ["告警锁定", "locked"];
   if (rack.paused) return ["已软暂停", "waiting"];
-  if (!rack.connected) return ["网关未连接", "waiting"];
-  if (!rack.ready) return ["机柜未就绪", "waiting"];
-  if (rack.auto_cruise_enabled) return ["自动巡航中", "active"];
+  if (!rack.connected) return ["网关离线", "waiting"];
+  if (!rack.ready) return ["未就绪", "waiting"];
   if (rack.running) {
     const task = jobs.find((j) => j.run_id === rack.running);
-    if (task?.source === "scheduler_auto") return ["巡航收尾中", "waiting"];
-    return [rack.running_slot ? "执行指令中" : "全景巡检中", "active"];
+    if (task?.source === "scheduler_auto") return ["巡航收尾", "waiting"];
+    return [rack.running_slot ? "执行中" : "巡检中", "active"];
   }
-  if (jobs.some(pending)) return ["等待放行", "waiting"];
-  if (rack.standby && !jobs.length) return ["待命 · 等待指令", "standby"];
-  return ["指令排队中", "active"];
+  if (jobs.some(pending)) return ["待放行", "waiting"];
+  return ["正常", "standby"];
 }
 
 function Safety({
@@ -97,13 +95,17 @@ function Safety({
 
   const stop = modal === "estop";
   const alarm = rack.breaker !== "CLOSED";
-  const cruise = rack.auto_cruise_enabled;
-  const control = async (command: "auto-cruise" | "pause" | "resume") => {
+  const currentMode: RunMode =
+    rack.run_mode ?? (rack.auto_cruise_enabled ? "cruise" : "standby");
+  const switchMode = async (mode: RunMode) => {
+    if (mode === currentMode || updating || mode === "autopilot") return;
     update(true);
-    await send(
-      root + "/" + command,
-      command === "auto-cruise" ? { enabled: !cruise } : {},
-    );
+    await send(root + "/mode", { mode });
+    update(false);
+  };
+  const control = async (command: "pause" | "resume") => {
+    update(true);
+    await send(root + "/" + command, {});
     update(false);
   };
   const confirm = async () => {
@@ -117,24 +119,27 @@ function Safety({
   };
   return (
     <div className="safety row">
-      {(cruise || (!alarm && !rack.paused)) && (
-        <Button
-          data-testid="auto-cruise"
-          disabled={!live || updating || (!cruise && !rack.ready)}
-          onClick={() => control("auto-cruise")}
-          icon={cruise ? <PauseOutlined /> : <CaretRightOutlined />}
-          title={
-            cruise
-              ? "当前动作收尾后停止巡航，手动指令继续执行"
-              : "允许参与巡航的机位自动执行任务"
-          }
-        >
-          {cruise ? "停止自动巡航" : "启动自动巡航"}
-        </Button>
-      )}
+      <Segmented<RunMode>
+        size="small"
+        data-testid="rack-mode-switch"
+        aria-label="整柜运行模式"
+        disabled={!live || updating || alarm || rack.paused || !rack.connected}
+        value={currentMode}
+        onChange={(m) => void switchMode(m)}
+        options={[
+          { value: "standby", label: "待命" },
+          {
+            value: "cruise",
+            label: "巡航",
+            disabled: !rack.ready && currentMode !== "cruise",
+          },
+          { value: "autopilot", label: "托管", disabled: true },
+        ]}
+      />
       {alarm ? (
         <Button
           danger
+          size="small"
           disabled={!live || rack.stopping || rack.breaker !== "CIRCUIT_OPEN"}
           onClick={() => set("reset-breaker")}
         >
@@ -142,8 +147,9 @@ function Safety({
         </Button>
       ) : rack.paused ? (
         <Button
+          size="small"
           disabled={!live || updating || !rack.connected}
-          onClick={() => control("resume")}
+          onClick={() => void control("resume")}
           icon={<CaretRightOutlined />}
         >
           恢复调度
@@ -152,7 +158,6 @@ function Safety({
       <Button
         danger
         type="primary"
-        size="large"
         className="stop"
         icon={<StopFilled />}
         onClick={() => set("estop")}
@@ -171,6 +176,7 @@ function Safety({
       >
         <Button
           type="text"
+          size="small"
           aria-label="安全菜单"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -190,14 +196,6 @@ function Safety({
                 label: "软暂停（全部调度）",
                 icon: <PauseOutlined />,
                 disabled: !live || updating || alarm || rack.paused,
-              },
-              { type: "divider" },
-              {
-                key: "locked",
-                label: "一键自毁（预留接口 · 未装配）",
-                icon: <LockOutlined />,
-                danger: true,
-                disabled: true,
               },
             ]}
           />
@@ -253,12 +251,6 @@ function Radar({
   return (
     <aside className="radar">
       <SentryEntry s={sentry} active={!selected} open={() => focus("")} />
-      <div className="row radarHead">
-        <AppstoreOutlined />
-        <strong>机位总览</strong>
-        <span className="grow" />
-        <small>{state.slots.length} 个机位</small>
-      </div>
       <div className="slots">
         {state.slots.map((s) => {
           const m = state.macros.find(
@@ -294,24 +286,19 @@ function Radar({
                       : status(s, state.rack.standby)}
                 </span>
               </span>
-              <span className="metadata">
-                <span>{kind(s)}</span>{" "}
-                {m ? m.label + " " + m.completed + "/" + m.total : cartridge(s)}
-              </span>
-              <span className="row energy">
-                <ThunderboltOutlined className={s.charging ? "ok" : undefined} />
-                {s.battery_pct ?? "—"}%
-                {s.power_mode === "force_on" && (
-                  <span className="powerTag on">强充</span>
-                )}
-                {s.power_mode === "force_off" && (
-                  <span className="powerTag off">禁充</span>
-                )}
-                <span className="meter">
-                  <i style={{ width: (s.battery_pct || 0) + "%" }} />
+              <span className="row slotSub">
+                <span className="ellipsis">
+                  {m
+                    ? `${m.label} ${m.completed}/${m.total}`
+                    : cartridge(s)}
                 </span>
-                <ExperimentOutlined />
-                {s.temp_c?.toFixed(1) ?? "—"} °C
+                <span className="grow" />
+                <span className="slotVitals">
+                  <ThunderboltOutlined className={s.charging ? "ok" : undefined} />
+                  {s.battery_pct ?? "—"}%
+                  <ExperimentOutlined />
+                  {s.temp_c?.toFixed(1) ?? "—"}°
+                </span>
               </span>
             </button>
           );
@@ -344,12 +331,12 @@ function Focus(props: {
       <Stage
         {...shared}
         rack={state.rack}
+        rackRoot={"/racks/" + state.rack.rack_id}
         standby={state.rack.standby}
         work={state.macros.find(
           (r) => r.slot_id === s.slot_id && r.run_id === state.rack.running,
         )}
         sentry={data.sentry}
-        history={data.history}
         running={running}
       />
       <Tools
@@ -367,6 +354,8 @@ function Cockpit() {
   const [id, switchRack] = useState("");
   const [slot, focus] = useState<string>();
   const [services, view] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [swimlaneOpen, setSwimlaneOpen] = useState(false);
   const data = useCockpit(id, slot || "");
   const { state, live, providers, sentry } = data;
   useEffect(() => {
@@ -398,7 +387,7 @@ function Cockpit() {
   const rack = state?.rack || racks.find((r) => r.rack_id === id);
   const root = "/racks/" + id;
   const alarm = !!rack && rack.breaker !== "CLOSED";
-  const [mode, tone] = rackMode(rack, live, state?.macros ?? []);
+  const [modeText, tone] = rackHealth(rack, live, state?.macros ?? []);
   const disabled = !live || alarm || !rack?.connected;
   const g = rack?.gantry;
   const warning =
@@ -407,25 +396,32 @@ function Cockpit() {
       ? "告警锁定 · 派发与审批已冻结，请核查现场及网关状态"
       : rack.paused
         ? rack.auto_cruise_enabled
-          ? "全部调度已暂停。恢复调度将同时恢复自动巡航与手动指令"
+          ? "全部调度已暂停。恢复调度将同时恢复巡航与指令"
           : "全部调度已暂停。恢复后仅执行下达的指令"
         : !live
           ? "实时通道重连中，等待状态同步"
           : !rack.connected
             ? "Gateway 未连接，正在尝试恢复"
             : "");
+  const unhealthy: string[] = [];
+  if (!live) unhealthy.push("SSE 重连中");
+  if (!rack?.connected) unhealthy.push("网关离线");
+  if (!sentry?.online) unhealthy.push("哨兵离线");
+  const gwPort = rack ? new URL(rack.gateway_url).port : "";
+  const linkTip = `SSE ${live ? "已连接" : "重连中"} · Gateway ${gwPort ? ":" + gwPort : "—"} ${rack?.connected ? "在线" : "离线"} · 高空哨兵 ${sentryRate(sentry)}`;
+
   return (
     <div className="shell">
       <header>
         <div className="brand">
           <svg
-            width="34"
-            height="34"
+            width="28"
+            height="28"
             viewBox="0 0 36 36"
             fill="none"
             aria-hidden="true"
           >
-            <rect x="1" y="1" width="34" height="34" rx="10" fill="#1763dc" />
+            <rect x="1" y="1" width="34" height="34" rx="9" fill="#1763dc" />
             <path
               d="M7 11l6 15 6-15m-2 9 3 6 8-16M22 10l-2 5"
               stroke="white"
@@ -436,17 +432,25 @@ function Cockpit() {
           </svg>
           Weaver
         </div>
-        <Select
-          aria-label="机柜"
-          prefix={<ClusterOutlined />}
-          style={{ minWidth: 138 }}
-          value={id || undefined}
-          options={racks.map((r) => ({ value: r.rack_id, label: r.rack_id }))}
-          onChange={(v) => {
-            focus(undefined);
-            switchRack(v);
-          }}
-        />
+        {racks.length > 1 ? (
+          <Select
+            aria-label="机柜"
+            size="small"
+            prefix={<ClusterOutlined />}
+            style={{ minWidth: 118 }}
+            value={id || undefined}
+            options={racks.map((r) => ({ value: r.rack_id, label: r.rack_id }))}
+            onChange={(v) => {
+              focus(undefined);
+              switchRack(v);
+            }}
+          />
+        ) : (
+          <span className="rackTag row">
+            <ClusterOutlined />
+            {id || "rack"}
+          </span>
+        )}
         <span
           role="status"
           data-testid="rack-mode"
@@ -454,14 +458,28 @@ function Cockpit() {
           className="rackMode row"
         >
           <i className="dot" />
-          {mode}
+          {modeText}
         </span>
-        <span className="health row">
+        <span className="health">
           {state?.slots.filter((s) => !s.faulted && !s.hot && !s.drift)
             .length || 0}
-          /{state?.slots.length || 0} 正常
+          /{state?.slots.length || 0}
         </span>
+        {state && (
+          <CommandBar
+            state={state}
+            root={root}
+            selected={slot === "" ? undefined : selected}
+            disabled={disabled}
+            focus={focus}
+            openQueue={() => setQueueOpen(true)}
+            openSwimlane={() => setSwimlaneOpen(true)}
+          />
+        )}
         <span className="grow" />
+        {state && (
+          <QueueButton state={state} onClick={() => setQueueOpen(true)} />
+        )}
         {rack && <Safety root={root} rack={rack} live={live} />}
       </header>
       {warning && (
@@ -481,8 +499,6 @@ function Cockpit() {
                 root={root}
                 s={sentry}
                 state={state}
-                providers={providers}
-                failed={data.catalogFailed}
                 disabled={disabled}
                 enter={focus}
               />
@@ -505,7 +521,9 @@ function Cockpit() {
                 state={state}
               />
             )}
-            <Queue
+            <QueueModal
+              open={queueOpen}
+              onClose={() => setQueueOpen(false)}
               state={state}
               root={root}
               slot={slot ?? selected.slot_id}
@@ -522,25 +540,15 @@ function Cockpit() {
         )}
       </div>
       <footer>
-        <span>
-          <i className={"dot " + (live ? "ok" : "wait")} />
-          SSE {live ? "已连接" : "重连中"}
-        </span>
-        <span>
-          <ApiOutlined />
-          Gateway{" "}
-          {rack &&
-            new URL(rack.gateway_url).port &&
-            ":" + new URL(rack.gateway_url).port}{" "}
-          <i className={"dot " + (rack?.connected ? "ok" : "neutral")} />
-        </span>
+        <Tooltip title={linkTip}>
+          <span className="row linkHealth" data-testid="link-health">
+            <i className={"dot " + (unhealthy.length ? "wait" : "ok")} />
+            {unhealthy.length ? unhealthy.join(" · ") : "链路正常"}
+          </span>
+        </Tooltip>
         <span className="axes">
           龙门　X {g?.x?.toFixed(2) ?? "—"}　Y {g?.y?.toFixed(2) ?? "—"} mm　Z{" "}
           {g?.z_is_down === undefined ? "—" : g.z_is_down ? "落下" : "抬起"}
-        </span>
-        <span>
-          <i className={"dot " + (sentry?.online ? "ok" : "neutral")} />
-          高空哨兵 {sentryRate(sentry)}
         </span>
         <button className="row showProviders" onClick={() => view(true)}>
           <i
@@ -566,11 +574,19 @@ function Cockpit() {
         >
           <Providers providers={providers} failed={data.catalogFailed} />
         </Modal>
-        {state && <Swimlane state={state} root={root} />}
+        {state && (
+          <Swimlane
+            state={state}
+            root={root}
+            open={swimlaneOpen}
+            setOpen={setSwimlaneOpen}
+          />
+        )}
       </footer>
     </div>
   );
 }
+
 createRoot(document.getElementById("root")!).render(
   <ConfigProvider
     locale={zhCN}
@@ -587,7 +603,7 @@ createRoot(document.getElementById("root")!).render(
           '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif',
       },
       components: {
-        Form: { itemMarginBottom: 15 },
+        Form: { itemMarginBottom: 12 },
         Segmented: { itemSelectedColor: "#1558c0" },
       },
     }}

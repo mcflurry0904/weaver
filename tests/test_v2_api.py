@@ -33,9 +33,10 @@ async def connected(cabinet):
 
 async def test_commands(connected):
     c, rt = connected
+    assert (await c.get(MAC + "/catalog")).json()
     assert len((await c.get(MAC + "/catalog")).json()) == 3
     assert (await c.get(MAC + "/catalog?target_kind=magic_cloth")).json() == []
-    assert (await c.post(MAC + "/parse", json={"text": "???"})).status_code == 422
+    assert (await c.post(MAC + "/parse", json={"text": "???"})).status_code in (404, 405)
     assert (await c.get(MAC + "/unknown")).status_code == 404
     profile = dict(
         display_label="巡航测试", control_mode="macro", default_execution_mode="step_by_step"
@@ -47,15 +48,12 @@ async def test_commands(connected):
     assert (await rt.store.slots(rt.rack))["phone_01"].display_label == "巡航测试"
     rt._schedule()
     assert not rt.arb.ready
-    result = await c.post(MAC + "/parse", json={"text": "连击 3 次靶心"})
-    assert result.json()["params"]["count"] == 3
+    goal = {"skill": "target_burst", "params": {"count": 3}}
     assert not rt.macros.queue
     assert (
         await c.post(SINGLE + "/macros", json={"skill": "feed_browse_engage"})
     ).status_code == 422
-    ids = [
-        (await c.post(SINGLE + "/macros", json=result.json())).json()["run_id"] for _ in range(3)
-    ]
+    ids = [(await c.post(SINGLE + "/macros", json=goal)).json()["run_id"] for _ in range(3)]
     ids.reverse()
     assert (await c.post(BASE + "/macros/reorder", json={"run_ids": ids})).json()[0][
         "run_id"
@@ -99,9 +97,12 @@ async def test_commands(connected):
 async def test_controls_and_audit(admin, monkeypatch):
     c, rt = admin
     caps = (await c.get(API + "/system/capabilities")).json()
-    assert caps["emergency_purge"] == {"armed": False, "status": "reserved"}
-    reserved = await c.post(BASE + "/emergency-purge")
-    assert reserved.status_code == 501 and reserved.json()["code"] == "NOT_ARMED"
+    assert caps == {"hardware_estop": True, "sse": True, "video_stream": True}
+    assert (await c.post(BASE + "/emergency-purge")).status_code == 404
+    assert (await c.get(API + "/brain/models")).json()["configured"] is False
+    assert (await c.post(BASE + "/mode", json={"mode": "autopilot"})).status_code == 409
+    assert (await c.post(BASE + "/mode", json={"mode": "cruise"})).json()["run_mode"] == "cruise"
+    assert (await c.post(BASE + "/mode", json={"mode": "standby"})).json()["run_mode"] == "standby"
     for confirmed in (False, 1, "true", None):
         assert (
             await c.post(BASE + "/estop", json=dict(confirmed=confirmed, reason="test"))
@@ -155,7 +156,7 @@ async def test_visual_history(admin):
             {"phone_01": PowerReading(battery_pct=50 + i, temp_c=31)}, trace_id()
         )
     assert not (await c.get(SINGLE + "/timeline")).json()
-    assert (await c.get(SINGLE + "/telemetry-history")).json()[-1]["battery_pct"] == 54
+    assert (await c.get(SINGLE + "/telemetry-history")).status_code in (404, 405)
     trace = trace_id()
     for kind, body in [
         ("dispatch", dict(macro_run_id="abc", source="macro_manual")),

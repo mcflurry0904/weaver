@@ -136,3 +136,24 @@ def test_manual_charge_cutoff_config():
         PowerConfig(manual_charge_cutoff_pct=0)
     with pytest.raises(ValueError):
         PowerConfig(manual_charge_cutoff_pct=101)
+
+
+async def test_brain_audit_tables(tmp_path):
+    store = StateStore(tmp_path / "brain.db")
+    await store.open()
+    try:
+        await store.save_mission(
+            "rack_01", "m_1", "ACTIVE", {"title": "8槽巡检", "created_ms": 1000}
+        )
+        missions = await store.missions("rack_01")
+        assert len(missions) == 1 and missions[0]["mission_id"] == "m_1"
+        await store.log_brain_decision(
+            "rack_01", "switch_cloth", "playground -> demo_social", "连续失败 3 次", slot_id="phone_03"
+        )
+        decisions = await store.brain_decisions("rack_01")
+        assert len(decisions) == 1 and decisions[0]["shadow"] is True
+        await store.record_llm_usage("rack_01", "router", "fast", "mock", "m", 10, 5, 15, 22.0, True)
+        summary = await store.llm_usage_summary("rack_01")
+        assert summary == {"calls": 1, "ok_calls": 1, "total_tokens": 15}
+    finally:
+        await store.close()

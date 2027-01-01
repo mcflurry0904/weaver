@@ -5,7 +5,6 @@ import cv2
 import numpy as np
 
 from ..artifacts import Artifacts
-from ..loop.brain import close_button
 from ..models import (
     ActionIntent,
     CalibrationPoints,
@@ -17,6 +16,7 @@ from ..models import (
 )
 from ..policies.base import VisualPolicy
 from ..vision.geometry import check_touch
+from ..vision.popup import close_button
 from .models import MacroRun
 
 
