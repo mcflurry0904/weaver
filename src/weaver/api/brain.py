@@ -8,6 +8,7 @@ from pydantic import Field
 from ..brain.models import MissionSpec
 from ..clients.camera import now_ms
 from ..clients.llm import LLMError, LLMNotConfiguredError
+from ..macros.engine import Conflict
 from ..models import Contract
 from ..runtime.orchestrator import MultiSlotOrchestrator
 
@@ -87,3 +88,62 @@ def brain_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             return mission.model_dump(mode="json")
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @app.get(root + "/brain/proposals")
+    async def list_proposals(
+        rack_id: str,
+        status: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        check(rack_id)
+        return await rt.store.proposals(rack_id, status=status, limit=limit)
+
+    @app.post(root + "/brain/proposals/{proposal_id}/approve")
+    async def approve_proposal(rack_id: str, proposal_id: str) -> dict[str, Any]:
+        check(rack_id)
+        try:
+            return await rt.brain.approve_proposal(proposal_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post(root + "/brain/proposals/{proposal_id}/reject")
+    async def reject_proposal(rack_id: str, proposal_id: str) -> dict[str, Any]:
+        check(rack_id)
+        try:
+            return await rt.brain.reject_proposal(proposal_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post(root + "/brain/slots/{slot_id}/inspect")
+    async def inspect_slot(rack_id: str, slot_id: str) -> dict[str, Any]:
+        check(rack_id)
+        if slot_id not in rt.slots:
+            raise HTTPException(404, "未知机位")
+        try:
+            res = await rt.executor.inspect_slot(slot_id, rt.llm)
+            return res.model_dump(mode="json")
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except LLMNotConfiguredError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.post(root + "/brain/macros/{run_id}/review")
+    async def review_macro(rack_id: str, run_id: str) -> dict[str, Any]:
+        check(rack_id)
+        try:
+            res = await rt.executor.review_macro_step(run_id, rt.llm)
+            return res.model_dump(mode="json")
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except LLMNotConfiguredError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from exc

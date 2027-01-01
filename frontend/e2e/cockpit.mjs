@@ -17,7 +17,7 @@ const page = await browser.newPage({
   reducedMotion: "reduce",
   locale: "zh-CN",
 });
-const output = "../artifacts/p2_baseline";
+const output = "../artifacts/p3_baseline";
 await mkdir(output, { recursive: true });
 const errors = [];
 function watchErrors(target) {
@@ -328,7 +328,13 @@ try {
   assert.equal(pending.steps[0].overlay_url, preview.src);
   assert(events.includes("hitl.pending"));
 
-  // 队列 Modal
+  // 队列 Modal + P3 按需视觉复核（不自动放行）
+  await id("vlm-review-btn").waitFor();
+  await action(id("vlm-review-btn"), root + "/brain/macros/" + run.run_id + "/review");
+  await id("vlm-review-note").filter({ hasText: "目标处于有效区域" }).waitFor();
+  await shot("02_vlm_hitl_review");
+  assert.equal((await get(path)).status, "AWAITING_APPROVAL");
+
   await id("queue-button").click();
   await page.locator(".queueModal").getByText("全机柜队列").waitFor();
   await page.locator(".queueModal .job").getByText(/待审/).first().waitFor();
@@ -411,10 +417,47 @@ try {
   assert.equal(cmdRun.goal.skill, "target_burst");
   await action(btn("中止"), "/api/v1/macros/" + cmdRun.run_id + "/reject");
 
+  // P3：切换到托管模式 -> 触发 Tier 1 执行 + Tier 2 提案 -> 队列 Modal 审批 -> 大脑决策泳道 -> 急停回落待命
+  const autopilotBtn = id("rack-mode-switch").getByText("托管", { exact: true });
+  const apRes = await action(autopilotBtn, root + "/mode");
+  assert.equal(apRes.run_mode, "autopilot");
+  const apTick = await page.request.post(url + root + "/brain/tick", {
+    data: { force: true, trigger: "e2e_autopilot" },
+  });
+  assert(apTick.ok());
+  const apBody = await apTick.json();
+  assert.equal(apBody.mode, "autopilot");
+  assert(apBody.actions_taken >= 1);
+  await id("queue-button").click();
+  await page.locator(".queueModal").getByText("全机柜队列").waitFor();
+  await id("proposal-item").first().waitFor();
+  await assertNoScrollbars("1600x980 autopilot queue");
+  await assertCleanUI();
+  await shot("01_autopilot_queue_proposal");
+  const propApproveUrl = /\/brain\/proposals\/[^/]+\/approve$/;
+  const [propResp] = await Promise.all([
+    page.waitForResponse(
+      (r) => propApproveUrl.test(new URL(r.url()).pathname) && r.request().method() === "POST",
+    ),
+    id("proposal-approve-btn").first().click(),
+  ]);
+  assert(propResp.ok());
+  await page.locator(".queueModal .ant-modal-close").click();
+  await page.locator(".queueModal").waitFor({ state: "hidden" });
+
+  await btn("多机时间泳道").click();
+  await id("brain-swimlane-row").waitFor();
+  await page.locator(".decisionDot.executed").first().waitFor();
+  await page.locator(".decisionDot.executed").first().click();
+  await id("decision-detail").filter({ hasText: "[已执行]" }).waitFor();
+  await shot("03_swimlane_autopilot");
+  await page.keyboard.press("Escape");
+
   // 急停 / 复位 / 软暂停 / 恢复 / 泳道
   await btn("硬件急停 E-STOP").click();
   const ack = await action(btn("确认硬件急停"), root + "/estop");
   assert.equal(ack.breaker, "CIRCUIT_OPEN");
+  assert.equal(ack.run_mode, "standby");
   await btn("复位熔断").click();
   await action(btn("确认复位并解除"), root + "/reset-breaker");
   await page.getByRole("dialog").waitFor({ state: "hidden" });

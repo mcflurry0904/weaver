@@ -209,8 +209,11 @@ export interface Mission {
   stopped_reason?: string | null;
 }
 export interface BrainSummary {
-  mode: "shadow";
+  mode: "shadow" | "autopilot";
   configured: boolean;
+  vision_configured?: boolean;
+  pending_proposals?: number;
+  yielded_slots?: Record<string, number>;
   eval_count: number;
   skip_count: number;
   decision_count: number;
@@ -220,6 +223,26 @@ export interface BrainSummary {
   last_summary: string;
   last_skip_reason: string | null;
   last_error: string | null;
+}
+export interface BrainProposal {
+  proposal_id: string;
+  ts_ms: number;
+  rack_id: string;
+  slot_id: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED" | "FAILED";
+  kind: "mount_cloth" | "unmount_cloth" | "stop_mission" | "resume_slot";
+  summary: string;
+  reason: string;
+  data?: Record<string, unknown>;
+}
+export interface VlmReviewResult {
+  run_id: string;
+  slot_id: string;
+  verdict: "ok" | "warn" | "uncertain";
+  note: string;
+  provider?: string;
+  model?: string;
+  latency_ms?: number;
 }
 export interface BrainDecision {
   id?: number;
@@ -257,6 +280,7 @@ export interface Snapshot {
   sentry?: Sentry;
   mission?: Mission | null;
   brain?: BrainSummary;
+  proposals?: BrainProposal[];
 }
 export const explicit = (m: Run) => m.source === "macro_manual";
 export const pending = (m?: Run) => m?.status === "AWAITING_APPROVAL";

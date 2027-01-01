@@ -112,7 +112,7 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             database=db,
             connected=rt.connected,
             auto_cruise_enabled=rt.auto_cruise_enabled,
-            run_mode="cruise" if rt.auto_cruise_enabled else "standby",
+            run_mode=rt.run_mode,
             standby=rt.standby,
             paused=rt.breaker.paused,
             ready=rt.ready,
@@ -145,7 +145,9 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     ) -> dict[str, Any]:
         slot(rack_id, slot_id)
         try:
-            return await rt.set_slot_power_mode(slot_id, body.mode)
+            res = await rt.set_slot_power_mode(slot_id, body.mode)
+            rt.brain.mark_human_activity(slot_id, "power")
+            return res
         except PowerControlError as exc:
             raise HTTPException(exc.status_code, exc.detail) from exc
 
@@ -185,6 +187,7 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
             await rt.store.log(rt.rack, slot_id, w.trace, "skipped")
             raise HTTPException(409, "机位已切换或被宏接管，请重新核对画面")
         rt.arb.submit(w)
+        rt.brain.mark_human_activity(slot_id, "task")
         rt.broadcast()
         return {"trace_id": w.trace}
 
@@ -201,16 +204,19 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
     @app.post(root + "/mode")
     async def set_mode(rack_id: str, body: RackModeRequest) -> dict[str, Any]:
         rack(rack_id)
-        if body.mode == "autopilot":
-            raise HTTPException(409, "托管模式将在后续阶段启用")
-        enabled = body.mode == "cruise"
-        if enabled and not rt.ready:
-            raise HTTPException(409, "机柜暂停或未就绪，无法开启自动巡航")
-        if rt.auto_cruise_enabled != enabled:
-            rt.set_auto_cruise(enabled)
-            await rt.store.log(
-                rt.rack, None, trace_id(), "run_mode", mode=body.mode, enabled=enabled
-            )
+        try:
+            if rt.run_mode != body.mode:
+                rt.set_run_mode(body.mode)
+                await rt.store.log(
+                    rt.rack,
+                    None,
+                    trace_id(),
+                    "run_mode",
+                    mode=body.mode,
+                    enabled=rt.auto_cruise_enabled,
+                )
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
         return rt.status()
 
     @app.post(root + "/pause")
@@ -242,6 +248,7 @@ def create_app(config: WeaverConfig, runtime: MultiSlotOrchestrator | None = Non
         if command == "resume" and slot_id in rt.switching:
             raise HTTPException(409, "正在切换载体，请核对挂载结果后再恢复")
         f.pause(command == "pause", now_ms())
+        rt.brain.mark_human_activity(slot_id, command)
         await rt.store.save_slot(rt.rack, f.data)
         await rt.store.log(rt.rack, slot_id, trace_id(), command)
         rt.slot_event(slot_id)

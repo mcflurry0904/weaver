@@ -1,41 +1,18 @@
-# ACCEPTANCE.md - P2 验收清单（影子大脑 + 自然语言 Mission/Macro + 2 小时浸泡验证）
+# ACCEPTANCE.md - P3 验收清单（分级自主托管 + 高危提案 + 人工抢占让路 + 按需视觉复核）
 
 核心不变量：
-- **零控制写入**：`ShadowBrain` 只观察、只建议、只记录 `brain_decisions(shadow=1)`，不持有 `RackArbiter`、`GatewayClient`、`MacroEngine.enqueue/decide`、`cloths/proxy` 或 `set_auto_cruise` 句柄。
-- **收敛、去 AI 味 UI**：不新增面板/抽屉/聊天框，不显示置信度百分比、推理链或成功 toast，在 `1600×980` 与 `1440×900` 下零滚动条。
+- **三级权限边界**：
+  - Tier 0（只读）：`observe`、`noop`、`warn`、`inspect_slot`，零写入。
+  - Tier 1（托管自动执行）：`recommend_macro`、`recommend_charge`、`recommend_pause`、`recommend_recalibrate`，仅在 `run_mode == "autopilot"`、未暂停/未熔断、且目标槽未处于人工抢占让路窗口内时执行，受 Mission 槽位/载体边界及 `PowerThermalGuard` 约束，写库 `shadow=False`。
+  - Tier 2（高危提案）：`mount_cloth`、`unmount_cloth`、`stop_mission`、`resume_slot`，**永不自动执行**，一律入库 `brain_proposals(status="PENDING")` 并汇入现有 `队列` Modal 供人工 `批准/驳回`。急停与熔断复位始终仅允许人工操作。
+- **人工抢占让路**：人工对某槽位执行控制（手控任务/宏/电源/暂停/恢复/档案/挂卸布）后，大脑在 `human_yield_s`（默认 60s）内自动让出该槽控制权，不影响其他槽位。
+- **按需视觉复核**：`画面复核` 仅在待审态由人工点击触发，返回单行建议结论，**绝不自动放行**。
+- **UI 收敛与去 AI 味**：不新增面板/抽屉/聊天框，零置信度百分比/推理链/成功 toast，`1600×980` 与 `1440×900` 零滚动条。
 
-完成后逐项核对并在报告中如实给出结果与截图链接：
-
-1. **静态与离线单测全绿**：
-   - `ruff check src tests` 退出码 0。
-   - `mypy src`（strict）退出码 0。
-   - `pytest -q --cov=weaver --cov-report=term-missing` 全部通过（含新增 `tests/test_shadow_brain.py`）。
-   - `loom-workspace` 的 `pytest -q scripts/test_workspace.py` 退出码 0。
-2. **影子大脑核心不变量**：
-   - `EventHub` 支持后台 `hooks`，零浏览器连接时也能收到事件。
-   - `RackObserver` 摘要哈希对细微抖动（±1% 电量、±0.3°C、ms 时间戳）稳定，状态未变时跳过 LLM 调用。
-   - `CommandParser` 通过 `llm.complete("router", ...)` 解析自然语言为 `macro` 或 `mission`，无正则回退；未配置 LLM 返回 `503`；目录不可用技能返回 `422`。
-   - `ShadowBrain` 全程 `shadow=True` 写库、零控制写入、LLM 异常优雅降级、支持 Mission 启停与重启恢复。
-   - `clean_ops_text()` 过滤第一人称/AI/✨/置信度/多余换行，运维日志语气收敛。
-3. **API 契约齐全**：
-   - `GET /api/v1/racks/{rack_id}/brain/status`
-   - `POST /api/v1/racks/{rack_id}/brain/parse`（200 / 422 / 503）
-   - `POST /api/v1/racks/{rack_id}/brain/tick`
-   - `GET /api/v1/racks/{rack_id}/brain/decisions?limit=100&seconds=300`
-   - `GET /api/v1/racks/{rack_id}/missions`
-   - `POST /api/v1/racks/{rack_id}/missions`（201）
-   - `POST /api/v1/racks/{rack_id}/missions/{mission_id}/stop`
-4. **前端收敛 UI 与 Playwright E2E**：
-   - `CommandBar` 支持自然语言解析，`macro` 走原有一行确认，`mission` 走就地一行可编辑确认（无弹窗）。
-   - 顶栏仅在存在 `ACTIVE` Mission 时显示单个紧凑胶囊（含倒计时、悬停详情、内联 `×` 停止）。
-   - 底部 `Swimlane` 抽屉仅新增顶部一行 `影子决策`，点击时间点标记显示单行运维详情。
-   - `npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:e2e` 全绿。
-   - `1600×980` 与 `1440×900` 零滚动条、零禁用词（`\b(AI|Agent|HITL)\b|✨|置信度|让我`）、零控制写入、零错误。
-   - 截图落盘 `artifacts/p2_baseline/` 并经人工视觉核对。
-5. **双模型影子大脑实证**：
-   - 同一套 `CommandParser` + `ShadowBrain` 零代码切换，分别通过：
-     - 火山方舟（`openai_compatible`）。
-     - Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`），结束后无条件 `colab stop` 且 `colab sessions` 为空。
-   - 无任何密钥泄露。
-6. **2 小时浸泡脚本就绪**：
-   - `scripts/p2_shadow_soak.py` 支持可配置 `--minutes`（默认 120）与 `--start-mission`，输出 `artifacts/p2_shadow_report.md`，审计零控制写入与零禁用词。
+完成后逐项核对：
+1. `ruff check src tests`、`mypy src`（strict）、两组 `validate-config` 全绿。
+2. `pytest -q --cov=weaver` 全绿（含新增 `tests/test_autopilot_brain.py`）。
+3. `loom-workspace` `pytest -q scripts/test_workspace.py` 全绿。
+4. 前端 `typecheck` + `build` + `scripts/verify_ui_v2.py` 全绿（含托管切换、Tier 1 执行、Tier 2 提案入队与批准/驳回、`画面复核`、`大脑决策` 泳道、急停回落 `待命`、零滚动条、零禁词）。
+5. `artifacts/p3_baseline/` 截图经视觉核对。
+6. 双模型（火山方舟 + Colab T4 `Qwen/Qwen2.5-VL-3B-Instruct`）真图 `inspect_slot`、HITL `画面复核` 与托管决策 JSON 实证通过；Colab 会话销毁且 `colab sessions` 为空。

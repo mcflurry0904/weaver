@@ -114,3 +114,9 @@
 - 真机火山方舟实证发现 `json_object` 模式不向模型注入 HTTP `response_schema`，导致返回扁平字段；已在 `CommandParser` 与 `ShadowBrain` 系统提示词中显式给出紧凑 JSON 骨架，确保 `json_object` 与 `prompt` 两种模式均稳定解析。
 - E2E 发现 `tests/test_runner_e2e_mock.py` 的 `cameras.mjpeg_url` 返回 `"unused"` 占位符导致 `hand` 实时流离线；已在 `verify_ui_v2.py` 覆盖真实流地址，并在 `VideoHub.resolve_url()` 增加 `http://`/`https://` 协议校验。
 - `Swimlane` 的 `影子决策` 时间轴中同一秒内多个标记在 `left: 99%` 重叠会遮挡点击，改为按 `ts_ms` 升序渲染并让最新标记（与选中态）置顶。
+
+## P3 启动决策（2027-01-01）
+- P3 新增独立执行桥 `src/weaver/brain/executor.py`，隔离于只读 `RackObserver`，仅在 `run_mode == "autopilot"`、人工批准 Tier 2 提案、或人工触发只读 `inspect_slot`/按需 `画面复核` 时被调用。
+- `estop()` 与 `CIRCUIT_OPEN` 告警会强制将 `run_mode` 回落至 `standby`，防止复位后大脑继续自动动作。
+- 高危提案复用现有 `队列` Modal 与 `待审` 角标，不新增任何弹窗或侧栏；泳道顶部 `影子决策` 更名为 `大脑决策`，用青色区分已执行（`shadow=false`）与蓝色影子记录（`shadow=true`）。
+- 视觉 `画面复核` 仅在待审态按需触发，严格作为人工辅助提示，永不调用 `macros.decide()`。

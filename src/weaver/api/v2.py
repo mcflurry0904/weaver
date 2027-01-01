@@ -105,6 +105,7 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             run = await rt.macros.enqueue(
                 s, MacroGoal(skill=body.skill, params=body.params), body.execution_mode
             )
+            rt.brain.mark_human_activity(slot_id, "macro")
             rt.arb.changed.set()
             rt.broadcast()
             return run
@@ -198,6 +199,7 @@ def routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
                 for run in runs:
                     rt.hub.emit("macro.updated", slot_id, run.summary())
         rt.arb.changed.set()
+        rt.brain.mark_human_activity(slot_id, "profile")
         await rt.store.save_slot(rt.rack, s)
         rt.slot_event(slot_id)
         return s

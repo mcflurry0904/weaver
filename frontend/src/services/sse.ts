@@ -68,6 +68,7 @@ export const events = [
   "mission.updated",
   "brain.decision",
   "brain.updated",
+  "brain.proposal",
 ];
 
 function useCatalog(version: number) {
@@ -148,6 +149,18 @@ export function useCockpit(rackId: string, current: string) {
       }
       if (type === "brain.updated") {
         set((prev) => (prev ? { ...prev, brain: p } : prev));
+        return;
+      }
+      if (type === "brain.proposal") {
+        set((prev) => {
+          if (!prev || !p?.proposal) return prev;
+          const prop = p.proposal;
+          const rest = (prev.proposals ?? []).filter(
+            (x) => x.proposal_id !== prop.proposal_id,
+          );
+          if (prop.status === "PENDING") rest.unshift(prop);
+          return { ...prev, proposals: rest };
+        });
         return;
       }
       if (type === "mission.updated") {

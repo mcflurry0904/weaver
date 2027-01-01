@@ -98,4 +98,13 @@
 - [x] 新增 `tests/test_shadow_brain.py` 与 `scripts/p2_shadow_soak.py`；修复 `scripts/verify_ui_v2.py` 的 `cameras.mjpeg_url` 占位符及 `VideoHub` URL 协议校验；修复 `CommandParser` / `ShadowBrain` 提示词缺显式 JSON 骨架导致 `json_object` 模式返回扁平字段的问题。
 - [x] 验收全绿：`ruff`、`mypy`（58 文件）、两组 `validate-config`、`pytest` 232 项（总覆盖率 91%）、`loom-workspace` 59 项（81 subtests）、前端 `typecheck`/`build`/Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、1600×980 与 1440×900 零滚动条、禁词 0）。
 - [x] 双模型实证通过：火山方舟（`doubao-seed-2-1-lite-260915`，Macro 1476.5ms / Mission 1517.8ms / Shadow Tick 2233.7ms，`all_shadow=true`）与 Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`，OpenAI 兼容服务，`exit code 0`）；Colab 会话已销毁且 `colab sessions` 为空。
-- [ ] 待用户审阅 P2 截图与验收结果，决定是否启动 2 小时 `dev` 浸泡验证并签收提交（未启动 P3、未提交代码）。
+- [x] P2 验收通过并完成阶段提交（`weaver` `c736435`，`loom-workspace` `d910ed1`）。
+
+## P3：分级自主托管（2027-01-01）
+- [x] 解锁 `run_mode="autopilot"` 并新增隔离执行桥 `src/weaver/brain/executor.py`：Tier 0 只读（`inspect_slot`）、Tier 1 托管自动执行（受 Mission 边界与硬件保护约束，写库 `shadow=False`）、Tier 2 高危提案（入库 `brain_proposals`，仅人工 `批准/驳回`）。
+- [x] 新增单槽人工抢占让路（`human_yield_s` 默认 60s）、按需待审视觉 `画面复核`（严格只读建议，永不自动放行）；急停与 `CIRCUIT_OPEN` 告警强制将 `run_mode` 回落至 `standby`。
+- [x] 前端收敛 UI：`rack-mode-switch` 按 `ready && brain.configured` 开放 `托管`；现有 `队列` Modal 与 `待审` 角标合并高危提案 `批准/驳回`；待审区新增 `画面复核` 与单行结论；泳道 `影子决策` 更名为 `大脑决策` 并用青色区分已执行记录。
+- [x] 验收全绿：`ruff`、`mypy`（59 文件）、两组 `validate-config`、`pytest` **241 passed**（总覆盖率 **89%**）、Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、零滚动条、零禁词）。
+- [x] 火山方舟（`doubao-seed-2-1-lite-260915`）真图 P3 实证通过（`inspect` `2038.8 ms` / `vlm_review` `1608.5 ms` `verdict=uncertain` / `autopilot_tick` `1745.9 ms` `["observe","propose_resume_slot"]`）。
+- [x] Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`，完整 `src/weaver` 包零代码切换）真图 P3 实证通过（`inspect` `2422.7 ms` / `vlm_review` `1280.9 ms` `verdict=ok` / `autopilot_tick` `4642.9 ms` `["recommend_pause","propose_resume_slot"]`）；会话已销毁且 `colab sessions` 为空。
+- [ ] 待用户审阅 P3 截图与验收结果并签收提交（未提交 P3、未启动 P4）。

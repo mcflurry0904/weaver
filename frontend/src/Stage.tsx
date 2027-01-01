@@ -29,12 +29,14 @@ import {
   label,
   pending,
   status,
+  type BrainSummary,
   type Frame,
   type PowerMode,
   type Rack,
   type Sentry,
   type Run,
   type Slot,
+  type VlmReviewResult,
 } from "./services/types";
 import { request, useCommand } from "./services/sse";
 import { LiveVideo } from "./LiveVideo";
@@ -53,6 +55,7 @@ type Props = {
   standby: boolean;
   work?: Run;
   sentry?: Sentry;
+  brain?: BrainSummary;
 };
 
 export function Stage({
@@ -69,6 +72,7 @@ export function Stage({
   standby,
   work,
   sentry,
+  brain,
 }: Props) {
   const [selected, choose] = useState<Frame>();
   const [preferredView, show] = useState<string>();
@@ -78,6 +82,8 @@ export function Stage({
   const [powerError, setPowerError] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [vlmBusy, setVlmBusy] = useState(false);
+  const [vlmResult, setVlmResult] = useState<VlmReviewResult | null>(null);
   const send = useCommand();
   const { message } = App.useApp();
   const powerMode: PowerMode = s.power_mode ?? "auto";
@@ -115,11 +121,29 @@ export function Stage({
   const review = pending(run),
     step = run?.step;
   useEffect(() => {
+    setVlmResult(null);
     if (review) {
       choose(undefined);
       show("叠图");
     }
   }, [review, step?.trace_id]);
+
+  const requestVlmReview = async () => {
+    if (!run || vlmBusy) return;
+    setVlmBusy(true);
+    try {
+      const res = await request<VlmReviewResult>(
+        `${rackRoot}/brain/macros/${run.run_id}/review`,
+        {},
+        "POST",
+      );
+      setVlmResult(res);
+    } catch (e) {
+      message.error((e as Error).message || "画面复核失败");
+    } finally {
+      setVlmBusy(false);
+    }
+  };
 
   // 历史分镜始终可回看。实时模式下禁止沿用上一块布匹的手眼帧。
   const changed = s.carrier_changed_ms ?? 0;
@@ -459,6 +483,28 @@ export function Stage({
                     >
                       中止
                     </Button>
+                  </div>
+                )}
+                {waiting && view === "叠图" && (
+                  <div className="row vlmRow">
+                    <Button
+                      size="small"
+                      data-testid="vlm-review-btn"
+                      loading={vlmBusy}
+                      disabled={disabled || !brain?.vision_configured}
+                      onClick={() => void requestVlmReview()}
+                    >
+                      画面复核
+                    </Button>
+                    {vlmResult && (
+                      <span
+                        className="vlmNote ellipsis"
+                        data-testid="vlm-review-note"
+                        title={vlmResult.note}
+                      >
+                        [{vlmResult.verdict}] {vlmResult.note}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

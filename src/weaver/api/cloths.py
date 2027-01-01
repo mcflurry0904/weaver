@@ -102,7 +102,9 @@ def cloth_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             slot.cloth_seed = receipt.seed
             slot.cloth_route = receipt.route
             slot.cloth_params = receipt.params
-            return await publish(slot)
+            result = await publish(slot)
+            rt.brain.mark_human_activity(slot_id, "mount_cloth")
+            return result
 
     @app.delete(mount_path)
     async def unmount(rack_id: str, slot_id: str) -> SlotSnapshot:
@@ -124,4 +126,6 @@ def cloth_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             slot.cartridge_id = rt.cfg.scheduler.policies.get(slot_id, rt.cfg.policy)
             slot.cloth_provider_id = slot.cloth_seed = slot.cloth_route = None
             slot.cloth_params = {}
-            return await publish(slot, uncertain=not confirmed)
+            result = await publish(slot, uncertain=not confirmed)
+            rt.brain.mark_human_activity(slot_id, "unmount_cloth")
+            return result

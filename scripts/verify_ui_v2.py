@@ -273,7 +273,12 @@ class Demo(Matrix):
             if msg.get("role") == "system":
                 content = msg.get("content", "")
                 sys_text = content if isinstance(content, str) else str(content)
-        if "指令解析器" in sys_text:
+        if "辅助视觉复核器" in sys_text:
+            payload = {
+                "verdict": "ok",
+                "note": "目标处于有效区域，无明显遮挡",
+            }
+        elif "指令解析器" in sys_text:
             payload = {
                 "kind": "mission",
                 "mission": {
@@ -285,6 +290,24 @@ class Demo(Matrix):
                     "notes": "仅观察记录",
                     "summary": "全柜影子值守 · 30 分钟",
                 },
+            }
+        elif "当前为托管模式" in sys_text:
+            payload = {
+                "summary": "托管模式：已记录检查并提交恢复提案",
+                "decisions": [
+                    {
+                        "kind": "recommend_pause",
+                        "slot_id": KEYS[7],
+                        "action": "暂停 phone_08",
+                        "reason": "托管演练低风险暂停",
+                    },
+                    {
+                        "kind": "propose_resume_slot",
+                        "slot_id": KEYS[7],
+                        "action": "恢复 phone_08",
+                        "reason": "高危恢复需人工确认",
+                    },
+                ],
             }
         else:
             payload = {
@@ -368,10 +391,10 @@ async def exercise(gw, folder):
                 stub=dict(
                     provider="stub",
                     model="stub-shadow",
-                    capabilities=dict(vision=False, tools=True, structured_output="json_object"),
+                    capabilities=dict(vision=True, tools=True, structured_output="json_object"),
                 )
             ),
-            routing=dict(router=["stub"], planner=["stub"], vision=[]),
+            routing=dict(router=["stub"], planner=["stub"], vision=["stub"]),
         ),
         brain=dict(debounce_s=0.5, heartbeat_s=120.0, min_interval_s=0.0, max_decisions_per_tick=3),
     )

@@ -163,6 +163,8 @@ class BrainConfig(Contract):
     heartbeat_s: PositiveFloat = 45.0
     min_interval_s: float = Field(default=5.0, ge=0.0)
     max_decisions_per_tick: PositiveInt = Field(default=3, le=5)
+    max_actions_per_tick: PositiveInt = Field(default=2, le=5)
+    human_yield_s: float = Field(default=60.0, ge=0.0)
 
 
 class WeaverConfig(Contract):

@@ -6,6 +6,7 @@ import {
   Modal,
   Popconfirm,
   Segmented,
+  Tag,
   Tooltip,
 } from "antd";
 import {
@@ -32,7 +33,9 @@ export function QueueButton({
   onClick: () => void;
 }) {
   const queue = state.macros;
-  const waiting = queue.filter((m) => explicit(m) && pending(m)).length;
+  const pendingProps = state.proposals?.length ?? 0;
+  const waiting =
+    queue.filter((m) => explicit(m) && pending(m)).length + pendingProps;
   return (
     <Badge
       count={waiting || queue.length}
@@ -74,6 +77,9 @@ export function QueueModal({
   const visible = queue.filter(
     (m) => !slot || scope === "全机柜队列" || m.slot_id === slot,
   );
+  const visibleProposals = (state.proposals ?? []).filter(
+    (p) => !slot || scope === "全机柜队列" || !p.slot_id || p.slot_id === slot,
+  );
   const move = (index: number, d: number) => {
     const ids = manual.map((m) => m.run_id);
     [ids[index], ids[index + d]] = [ids[index + d], ids[index]];
@@ -96,6 +102,52 @@ export function QueueModal({
         onChange={filter}
       />
       <div className="jobs">
+        {visibleProposals.map((p) => (
+          <div key={p.proposal_id} className="job proposalJob" data-testid="proposal-item">
+            <button
+              type="button"
+              onClick={() => {
+                if (p.slot_id) {
+                  focus(p.slot_id);
+                  onClose();
+                }
+              }}
+            >
+              <span className="row">
+                <Tag color="orange" bordered={false}>
+                  提案
+                </Tag>
+                <b>
+                  {p.slot_id ?? "整柜"} · {p.summary}
+                </b>
+              </span>
+              <small>{p.reason}</small>
+            </button>
+            <Button
+              size="small"
+              type="primary"
+              data-testid="proposal-approve-btn"
+              disabled={disabled}
+              onClick={() =>
+                void send(`${root}/brain/proposals/${p.proposal_id}/approve`, {})
+              }
+            >
+              批准
+            </Button>
+            <Button
+              size="small"
+              danger
+              type="text"
+              data-testid="proposal-reject-btn"
+              disabled={disabled}
+              onClick={() =>
+                void send(`${root}/brain/proposals/${p.proposal_id}/reject`, {})
+              }
+            >
+              驳回
+            </Button>
+          </div>
+        ))}
         {visible.map((m) => {
           const i = manual.indexOf(m);
           return (
@@ -161,7 +213,9 @@ export function QueueModal({
             </div>
           );
         })}
-        {!visible.length && <p className="hint queueEmpty">暂无排队任务</p>}
+        {!visible.length && !visibleProposals.length && (
+          <p className="hint queueEmpty">暂无排队任务</p>
+        )}
       </div>
     </Modal>
   );
@@ -218,16 +272,19 @@ export function Swimlane({
         title="多机时间泳道 · 近 5 分钟"
         placement="bottom"
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          setSelectedDecision(null);
+          setOpen(false);
+        }}
         height="min(75vh,470px)"
       >
         <div className="row laneLegend">
-          <span>蓝色为显式宏，绿色为巡航或手控，菱点为影子决策</span>
+          <span>蓝色为显式宏或影子决策，青色为托管已执行，绿色为巡航或手控</span>
           <span className="grow" />
           {clock(now - 300000)} 至 {clock(now)}
         </div>
         <div className="lane brainLane" data-testid="brain-swimlane-row">
-          <span>影子决策</span>
+          <span>大脑决策</span>
           <div>
             {[...decisions]
               .sort((a, b) => a.ts_ms - b.ts_ms)
@@ -245,8 +302,15 @@ export function Swimlane({
                     type="button"
                     key={d.id ?? `${d.ts_ms}-${idx}`}
                     data-testid="brain-decision-marker"
-                    className={"decisionDot" + (active ? " active" : "")}
-                    style={{ left: `${left}%`, zIndex: active ? 200 : idx + 1 }}
+                    className={
+                      "decisionDot" +
+                      (!d.shadow ? " executed" : "") +
+                      (active ? " active" : "")
+                    }
+                    style={{
+                      left: `${left}%`,
+                      zIndex: active ? 200 : !d.shadow ? 100 + idx : idx + 1,
+                    }}
                     aria-label={`${clock(d.ts_ms)} ${d.action}`}
                     onClick={() => setSelectedDecision(d)}
                   />
@@ -256,6 +320,7 @@ export function Swimlane({
         </div>
         {selectedDecision && (
           <div className="decisionDetail" data-testid="decision-detail">
+            [{selectedDecision.shadow ? "影子" : "已执行"}]{" "}
             {clock(selectedDecision.ts_ms)} ·{" "}
             {selectedDecision.slot_id ?? "整柜"} · {selectedDecision.kind} ·{" "}
             <b>{selectedDecision.action}</b> — {selectedDecision.reason}

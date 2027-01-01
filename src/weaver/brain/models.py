@@ -9,16 +9,22 @@ from ..models import Contract, ExecutionMode
 
 DecisionKind = Literal[
     "observe",
+    "inspect_slot",
     "recommend_macro",
     "recommend_charge",
     "recommend_pause",
     "recommend_recalibrate",
     "recommend_stop_mission",
+    "propose_mount_cloth",
+    "propose_resume_slot",
+    "propose_stop_mission",
     "warn",
     "noop",
 ]
 
 MissionStatus = Literal["ACTIVE", "COMPLETED", "STOPPED"]
+ProposalStatus = Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED", "FAILED"]
+ProposalKind = Literal["mount_cloth", "unmount_cloth", "stop_mission", "resume_slot"]
 
 FORBIDDEN_TERMS: tuple[str, ...] = (
     "✨",
@@ -89,6 +95,39 @@ class ShadowDecisionItem(Contract):
     slot_id: str | None = None
     action: str = Field(min_length=1, max_length=80)
     reason: str = Field(min_length=1, max_length=140)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class BrainProposal(Contract):
+    proposal_id: str
+    ts_ms: int
+    rack_id: str
+    slot_id: str | None = None
+    status: ProposalStatus
+    kind: ProposalKind
+    summary: str
+    reason: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class InspectResult(Contract):
+    slot_id: str
+    vision_used: bool
+    summary: str
+    frame_source: str = "telemetry"
+    provider: str = ""
+    model: str = ""
+    latency_ms: float = 0.0
+
+
+class VlmReviewResult(Contract):
+    run_id: str
+    slot_id: str
+    verdict: Literal["ok", "warn", "uncertain"]
+    note: str
+    provider: str = ""
+    model: str = ""
+    latency_ms: float = 0.0
 
 
 class ShadowTickOutput(Contract):

@@ -372,3 +372,102 @@ class StateStore:
             }
             for r in rows
         ]
+
+    async def save_proposal(
+        self,
+        rack: str,
+        proposal_id: str,
+        status: str,
+        kind: str,
+        summary: str,
+        reason: str,
+        *,
+        slot_id: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        await self._conn().execute(
+            """INSERT OR REPLACE INTO brain_proposals(
+                proposal_id,ts_ms,rack_id,slot_id,status,kind,summary,reason,data
+            ) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                proposal_id,
+                now_ms(),
+                rack,
+                slot_id,
+                status,
+                kind,
+                summary,
+                reason,
+                json.dumps(data or {}, allow_nan=False),
+            ),
+        )
+
+    async def proposals(
+        self, rack: str, *, status: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        if status is not None:
+            rows = await self._conn().execute_fetchall(
+                """SELECT proposal_id,ts_ms,rack_id,slot_id,status,kind,summary,reason,data
+                FROM brain_proposals WHERE rack_id=? AND status=? ORDER BY ts_ms DESC LIMIT ?""",
+                (rack, status, limit),
+            )
+        else:
+            rows = await self._conn().execute_fetchall(
+                """SELECT proposal_id,ts_ms,rack_id,slot_id,status,kind,summary,reason,data
+                FROM brain_proposals WHERE rack_id=? ORDER BY ts_ms DESC LIMIT ?""",
+                (rack, limit),
+            )
+        return [
+            {
+                "proposal_id": r[0],
+                "ts_ms": r[1],
+                "rack_id": r[2],
+                "slot_id": r[3],
+                "status": r[4],
+                "kind": r[5],
+                "summary": r[6],
+                "reason": r[7],
+                "data": json.loads(r[8]),
+            }
+            for r in rows
+        ]
+
+    async def get_proposal(self, rack: str, proposal_id: str) -> dict[str, Any] | None:
+        rows = await self._conn().execute_fetchall(
+            """SELECT proposal_id,ts_ms,rack_id,slot_id,status,kind,summary,reason,data
+            FROM brain_proposals WHERE rack_id=? AND proposal_id=? LIMIT 1""",
+            (rack, proposal_id),
+        )
+        r = next(iter(rows), None)
+        if r is None:
+            return None
+        return {
+            "proposal_id": r[0],
+            "ts_ms": r[1],
+            "rack_id": r[2],
+            "slot_id": r[3],
+            "status": r[4],
+            "kind": r[5],
+            "summary": r[6],
+            "reason": r[7],
+            "data": json.loads(r[8]),
+        }
+
+    async def update_proposal_status(
+        self,
+        rack: str,
+        proposal_id: str,
+        status: str,
+        *,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        if data is not None:
+            await self._conn().execute(
+                "UPDATE brain_proposals SET status=?, data=? WHERE rack_id=? AND proposal_id=?",
+                (status, json.dumps(data, allow_nan=False), rack, proposal_id),
+            )
+        else:
+            await self._conn().execute(
+                "UPDATE brain_proposals SET status=? WHERE rack_id=? AND proposal_id=?",
+                (status, rack, proposal_id),
+            )

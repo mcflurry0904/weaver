@@ -115,10 +115,12 @@ function Safety({
   root,
   rack,
   live,
+  brainConfigured,
 }: {
   root: string;
   rack: Rack;
   live: boolean;
+  brainConfigured: boolean;
 }) {
   const send = useCommand();
   const [modal, set] = useState("");
@@ -145,7 +147,7 @@ function Safety({
   const currentMode: RunMode =
     rack.run_mode ?? (rack.auto_cruise_enabled ? "cruise" : "standby");
   const switchMode = async (mode: RunMode) => {
-    if (mode === currentMode || updating || mode === "autopilot") return;
+    if (mode === currentMode || updating) return;
     update(true);
     await send(root + "/mode", { mode });
     update(false);
@@ -180,7 +182,12 @@ function Safety({
             label: "巡航",
             disabled: !rack.ready && currentMode !== "cruise",
           },
-          { value: "autopilot", label: "托管", disabled: true },
+          {
+            value: "autopilot",
+            label: "托管",
+            disabled:
+              currentMode !== "autopilot" && (!rack.ready || !brainConfigured),
+          },
         ]}
       />
       {alarm ? (
@@ -385,6 +392,7 @@ function Focus(props: {
         )}
         sentry={data.sentry}
         running={running}
+        brain={state.brain}
       />
       <Tools
         {...shared}
@@ -530,7 +538,14 @@ function Cockpit() {
         {state && (
           <QueueButton state={state} onClick={() => setQueueOpen(true)} />
         )}
-        {rack && <Safety root={root} rack={rack} live={live} />}
+        {rack && (
+          <Safety
+            root={root}
+            rack={rack}
+            live={live}
+            brainConfigured={Boolean(state?.brain?.configured)}
+          />
+        )}
       </header>
       {warning && (
         <Alert type={alarm ? "error" : "warning"} banner message={warning} />

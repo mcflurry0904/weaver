@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from ..brain import CommandParser, RackObserver, ShadowBrain
+from ..brain import BrainExecutor, CommandParser, RackObserver, ShadowBrain
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Event, GatewayClient, GatewayError
 from ..clients.llm import LLMRouter
@@ -18,7 +18,7 @@ from ..loop.runner import DriftDetected, SeeDecideActRunner
 from ..macros.engine import MacroEngine
 from ..macros.models import MacroStep
 from ..macros.review import EngagePolicy, PendingReview, Review
-from ..models import PowerControlMode, PowerReading, Slot, SlotSnapshot, SlotState
+from ..models import PowerControlMode, PowerReading, RunMode, Slot, SlotSnapshot, SlotState
 from ..ops.circuit_breaker import AlarmCircuitBreaker, CircuitState
 from ..ops.power_thermal import PowerThermalGuard
 from ..scheduler.anti_mutex import AntiMutexScheduler
@@ -44,6 +44,7 @@ class MultiSlotOrchestrator:
     def __init__(self, cfg: WeaverConfig):
         self.cfg = cfg
         self.rack = cfg.rack_id
+        self.run_mode: RunMode = "cruise" if cfg.scheduler.autostart else "standby"
         self.auto_cruise_enabled = cfg.scheduler.autostart
         self.store = StateStore(cfg.storage.path)
         self.hub = EventHub(self.rack)
@@ -71,8 +72,16 @@ class MultiSlotOrchestrator:
         self.video = VideoHub(self)
         self.observer = RackObserver(self)
         self.parser = CommandParser(self.observer, self.llm)
+        self.executor = BrainExecutor(self)
         self.brain = ShadowBrain(
-            self.observer, self.llm, self.store, self.hub.emit, cfg.brain, self.rack
+            self.observer,
+            self.llm,
+            self.store,
+            self.hub.emit,
+            cfg.brain,
+            self.rack,
+            executor=self.executor,
+            mode_getter=lambda: self.run_mode,
         )
         self.hub.hooks.append(self.brain.on_event)
         self.runners: dict[tuple[str, str], SeeDecideActRunner] = {}
@@ -194,15 +203,32 @@ class MultiSlotOrchestrator:
     def standby(self) -> bool:
         return (
             self.ready
+            and self.run_mode == "standby"
             and not self.auto_cruise_enabled
             and self.current is None
             and not self.arb.queue
             and not self.macros.queue
         )
 
-    def set_auto_cruise(self, enabled: bool) -> None:
+    def set_run_mode(self, mode: RunMode) -> None:
+        if mode == "autopilot":
+            if not self.ready:
+                raise RuntimeError("机柜暂停或未就绪，无法进入托管模式")
+            if not self.llm.describe().get("configured"):
+                raise RuntimeError("未配置可用 LLM，无法进入托管模式")
+            self.run_mode = "autopilot"
+            self.set_auto_cruise(False, keep_mode=True)
+            self.hub.emit("brain.updated", None, self.brain.summary())
+            return
+        self.run_mode = mode
+        self.set_auto_cruise(mode == "cruise", keep_mode=True)
+        self.hub.emit("brain.updated", None, self.brain.summary())
+
+    def set_auto_cruise(self, enabled: bool, *, keep_mode: bool = False) -> None:
         # 只在本次服务进程内生效。撤回排队的自动工作，已获准的原子窗口正常收尾。
         self.auto_cruise_enabled = enabled
+        if not keep_mode:
+            self.run_mode = "cruise" if enabled else "standby"
         if not enabled:
             self.arb.discard_automatic()
             self.pending.clear()
@@ -228,7 +254,7 @@ class MultiSlotOrchestrator:
             connected=self.connected,
             paused=self.breaker.paused,
             auto_cruise_enabled=self.auto_cruise_enabled,
-            run_mode="cruise" if self.auto_cruise_enabled else "standby",
+            run_mode=self.run_mode,
             standby=self.standby,
             breaker=self.breaker.state,
             active=self.scheduler.active,
@@ -299,6 +325,7 @@ class MultiSlotOrchestrator:
             if self.brain.active_mission
             else None,
             brain=self.brain.summary(),
+            proposals=self.brain.list_pending_proposals(),
         )
 
     def broadcast(self) -> None:
@@ -314,10 +341,13 @@ class MultiSlotOrchestrator:
     async def estop(self, reason: str) -> dict[str, Any]:
         trace = trace_id()
         self.stopping += 1
+        self.run_mode = "standby"
+        self.auto_cruise_enabled = False
         self.breaker.freeze(Alarm("E_STOP", trace, reason))
         self.breaker.state = CircuitState.CIRCUIT_OPEN
         self.invalidate_surveys()
         self.hub.emit("alarm.triggered", None, dict(trace_id=trace, reason=reason))
+        self.hub.emit("brain.updated", None, self.brain.summary())
         self.broadcast()
 
         # 先发急停，不等待窗口、数据库或复位锁。
@@ -398,9 +428,11 @@ class MultiSlotOrchestrator:
     def alarm(self, exc: Alarm) -> None:
         if exc.code == "WS_LOST" or self.breaker.state == CircuitState.CIRCUIT_OPEN:
             return
+        self.run_mode = "standby"
         self.invalidate_surveys()
         self.breaker.freeze(exc)
         self.hub.emit("alarm.triggered", None, dict(trace_id=exc.trace_id, reason=str(exc)))
+        self.hub.emit("brain.updated", None, self.brain.summary())
         self.broadcast()
         self.reset_needed.set()
 

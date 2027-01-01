@@ -12,6 +12,7 @@ from ..clients.camera import now_ms
 from ..clients.llm import LLMError, LLMMessage, LLMRequest, LLMRouter
 from ..config import BrainConfig
 from ..storage.store import StateStore
+from .executor import TIER1_KINDS, TIER2_KIND_MAP, BrainExecutor, _has_vision_model
 from .models import (
     DecisionKind,
     Mission,
@@ -40,11 +41,15 @@ _SHADOW_SCHEMA: dict[str, Any] = {
                         "type": "string",
                         "enum": [
                             "observe",
+                            "inspect_slot",
                             "recommend_macro",
                             "recommend_charge",
                             "recommend_pause",
                             "recommend_recalibrate",
                             "recommend_stop_mission",
+                            "propose_mount_cloth",
+                            "propose_resume_slot",
+                            "propose_stop_mission",
                             "warn",
                             "noop",
                         ],
@@ -52,6 +57,7 @@ _SHADOW_SCHEMA: dict[str, Any] = {
                     "slot_id": {"type": ["string", "null"]},
                     "action": {"type": "string"},
                     "reason": {"type": "string"},
+                    "params": {"type": "object"},
                 },
             },
         },
@@ -62,6 +68,7 @@ _IGNORED_EVENTS = frozenset(
     {
         "brain.decision",
         "brain.updated",
+        "brain.proposal",
         "mission.updated",
         "gantry.updated",
         "sentry.updated",
@@ -71,7 +78,7 @@ _IGNORED_EVENTS = frozenset(
 
 
 class ShadowBrain:
-    """P2 影子大脑：只观察、只记录 shadow=True，零控制写入。"""
+    """P2/P3 大脑调度器：待命/巡航为只读影子模式，托管模式执行 Tier 1 并提案 Tier 2。"""
 
     def __init__(
         self,
@@ -81,6 +88,9 @@ class ShadowBrain:
         emit: Callable[[str, str | None, dict[str, Any]], None],
         cfg: BrainConfig,
         rack_id: str,
+        *,
+        executor: BrainExecutor | None = None,
+        mode_getter: Callable[[], str] | None = None,
     ):
         self.observer = observer
         self.llm = llm
@@ -88,7 +98,11 @@ class ShadowBrain:
         self.emit = emit
         self.cfg = cfg
         self.rack_id = rack_id
+        self.executor = executor
+        self._mode_getter: Callable[[], str] = mode_getter or (lambda: "standby")
         self.active_mission: Mission | None = None
+        self.pending_proposals: dict[str, dict[str, Any]] = {}
+        self._human_yield_until_ms: dict[str, int] = {}
         self._event_flag = asyncio.Event()
         self._last_trigger = "init"
         self._last_digest: str | None = None
@@ -111,9 +125,7 @@ class ShadowBrain:
                 if not isinstance(spec_raw, dict):
                     continue
                 created_ms = int(row["created_ms"])
-                expires_ms = int(
-                    row.get("expires_ms") or created_ms + 30 * 60_000
-                )
+                expires_ms = int(row.get("expires_ms") or created_ms + 30 * 60_000)
                 mission = Mission(
                     mission_id=str(row["mission_id"]),
                     rack_id=self.rack_id,
@@ -137,6 +149,39 @@ class ShadowBrain:
         self._decision_count = len(existing)
         if existing:
             self._last_eval_ms = int(existing[0]["ts_ms"])
+        pending_rows = await self.store.proposals(self.rack_id, status="PENDING", limit=50)
+        self.pending_proposals = {row["proposal_id"]: row for row in pending_rows}
+
+    def mark_human_activity(self, slot_id: str, source: str = "operator") -> None:
+        if not slot_id or self.cfg.human_yield_s <= 0:
+            return
+        until_ms = now_ms() + int(self.cfg.human_yield_s * 1000)
+        self._human_yield_until_ms[slot_id] = max(
+            self._human_yield_until_ms.get(slot_id, 0), until_ms
+        )
+        logger.debug("human yield slot=%s source=%s until=%d", slot_id, source, until_ms)
+        self.emit("brain.updated", slot_id, self.summary())
+
+    def is_yielded(self, slot_id: str | None) -> bool:
+        if not slot_id:
+            return False
+        until_ms = self._human_yield_until_ms.get(slot_id)
+        if until_ms is None:
+            return False
+        if now_ms() >= until_ms:
+            self._human_yield_until_ms.pop(slot_id, None)
+            return False
+        return True
+
+    def yielded_slots(self) -> dict[str, float]:
+        now = now_ms()
+        active: dict[str, float] = {}
+        for sid, until_ms in list(self._human_yield_until_ms.items()):
+            if now >= until_ms:
+                self._human_yield_until_ms.pop(sid, None)
+            else:
+                active[sid] = round((until_ms - now) / 1000.0, 1)
+        return active
 
     def on_event(self, kind: str, slot: str | None, data: dict[str, Any]) -> None:
         if kind in _IGNORED_EVENTS:
@@ -163,7 +208,6 @@ class ShadowBrain:
         return True
 
     async def start_mission(self, spec: MissionSpec) -> Mission:
-        # 清理异常/禁词并验证机位列表
         known = set(self.observer.slot_ids())
         if spec.slots and known:
             unknown = [s for s in spec.slots if s not in known]
@@ -171,7 +215,7 @@ class ShadowBrain:
                 raise ValueError(f"包含未知机位: {', '.join(unknown)}")
         clean_spec = spec.model_copy(
             update={
-                "title": clean_ops_text(spec.title, max_len=48, fallback="影子值守任务"),
+                "title": clean_ops_text(spec.title, max_len=48, fallback="值守任务"),
                 "slots": list(spec.slots) if spec.slots else sorted(known),
                 "notes": clean_ops_text(spec.notes, max_len=140, fallback=""),
             }
@@ -227,6 +271,99 @@ class ShadowBrain:
         self._event_flag.set()
         return target
 
+    async def _create_proposal(
+        self,
+        prop_kind: str,
+        slot_id: str | None,
+        summary: str,
+        reason: str,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        for existing in self.pending_proposals.values():
+            if existing.get("kind") == prop_kind and existing.get("slot_id") == slot_id:
+                return existing
+        proposal_id = f"pr_{uuid.uuid4().hex[:12]}"
+        await self.store.save_proposal(
+            self.rack_id,
+            proposal_id,
+            "PENDING",
+            prop_kind,
+            summary,
+            reason,
+            slot_id=slot_id,
+            data=data,
+        )
+        stored = {
+            "proposal_id": proposal_id,
+            "ts_ms": now_ms(),
+            "rack_id": self.rack_id,
+            "slot_id": slot_id,
+            "status": "PENDING",
+            "kind": prop_kind,
+            "summary": summary,
+            "reason": reason,
+            "data": data,
+        }
+        self.pending_proposals[proposal_id] = stored
+        self.emit("brain.proposal", slot_id, {"proposal": stored})
+        self.emit("brain.updated", None, self.summary())
+        return stored
+
+    async def approve_proposal(self, proposal_id: str) -> dict[str, Any]:
+        proposal = self.pending_proposals.get(proposal_id) or await self.store.get_proposal(
+            self.rack_id, proposal_id
+        )
+        if proposal is None:
+            raise KeyError(f"未找到提案: {proposal_id}")
+        if proposal.get("status") != "PENDING":
+            raise ValueError(f"提案已处理: {proposal.get('status')}")
+        if self.executor is None:
+            raise RuntimeError("未挂载执行器")
+        data = dict(proposal.get("data") or {})
+        try:
+            result = await self.executor.execute_proposal(proposal)
+            data["result"] = result
+            status = "APPROVED"
+        except Exception as exc:
+            data["error"] = clean_ops_text(str(exc), max_len=120, fallback="proposal_exec_failed")
+            status = "FAILED"
+            await self.store.update_proposal_status(self.rack_id, proposal_id, status, data=data)
+            self.pending_proposals.pop(proposal_id, None)
+            updated = {**proposal, "status": status, "data": data}
+            self.emit("brain.proposal", proposal.get("slot_id"), {"proposal": updated})
+            self.emit("brain.updated", None, self.summary())
+            raise
+        await self.store.update_proposal_status(self.rack_id, proposal_id, status, data=data)
+        self.pending_proposals.pop(proposal_id, None)
+        updated = {**proposal, "status": status, "data": data}
+        self.emit("brain.proposal", proposal.get("slot_id"), {"proposal": updated})
+        self.emit("brain.updated", None, self.summary())
+        return updated
+
+    async def reject_proposal(self, proposal_id: str) -> dict[str, Any]:
+        proposal = self.pending_proposals.get(proposal_id) or await self.store.get_proposal(
+            self.rack_id, proposal_id
+        )
+        if proposal is None:
+            raise KeyError(f"未找到提案: {proposal_id}")
+        if proposal.get("status") != "PENDING":
+            raise ValueError(f"提案已处理: {proposal.get('status')}")
+        data = dict(proposal.get("data") or {})
+        data["rejected_ms"] = now_ms()
+        await self.store.update_proposal_status(self.rack_id, proposal_id, "REJECTED", data=data)
+        self.pending_proposals.pop(proposal_id, None)
+        updated = {**proposal, "status": "REJECTED", "data": data}
+        self.emit("brain.proposal", proposal.get("slot_id"), {"proposal": updated})
+        self.emit("brain.updated", None, self.summary())
+        return updated
+
+    def list_pending_proposals(self) -> list[dict[str, Any]]:
+        return sorted(
+            self.pending_proposals.values(),
+            key=lambda p: int(p.get("ts_ms") or 0),
+            reverse=True,
+        )
+
     async def run(self) -> None:
         while True:
             trigger = "heartbeat"
@@ -235,7 +372,6 @@ class ShadowBrain:
                 self._event_flag.clear()
                 trigger = self._last_trigger
                 await asyncio.sleep(self.cfg.debounce_s)
-                # 合并防抖窗口内的连续事件
                 self._event_flag.clear()
             except TimeoutError:
                 trigger = "heartbeat"
@@ -248,8 +384,8 @@ class ShadowBrain:
                 raise
             except Exception as exc:
                 self._error_count += 1
-                self._last_error = clean_ops_text(str(exc), max_len=120, fallback="shadow_error")
-                logger.warning("shadow brain tick error: %s", exc)
+                self._last_error = clean_ops_text(str(exc), max_len=120, fallback="brain_error")
+                logger.warning("brain tick error: %s", exc)
 
     async def evaluate_once(
         self, *, trigger: str = "manual", force: bool = False
@@ -266,24 +402,49 @@ class ShadowBrain:
             if not force and digest == self._last_digest:
                 self._skip_count += 1
                 self._last_skip_reason = "digest_unchanged"
-                return {"skipped": True, "reason": "digest_unchanged", "digest": digest, "decisions": []}
+                return {
+                    "skipped": True,
+                    "reason": "digest_unchanged",
+                    "digest": digest,
+                    "decisions": [],
+                }
 
             now_mono = time.monotonic()
             if not force and self._last_eval_mono > 0:
                 if now_mono - self._last_eval_mono < self.cfg.min_interval_s:
                     self._skip_count += 1
                     self._last_skip_reason = "min_interval"
-                    return {"skipped": True, "reason": "min_interval", "digest": digest, "decisions": []}
+                    return {
+                        "skipped": True,
+                        "reason": "min_interval",
+                        "digest": digest,
+                        "decisions": [],
+                    }
 
+            autopilot_active = (
+                self._mode_getter() == "autopilot" and self.executor is not None
+            )
+            mode_note = (
+                "当前为托管模式：Tier 1 动作（recommend_macro/recommend_charge/recommend_pause/recommend_recalibrate）会自动执行，"
+                "高危动作（propose_mount_cloth/propose_resume_slot/propose_stop_mission）只会生成待审提案。"
+                if autopilot_active
+                else "当前为影子观测模式：只记录运维观察与建议，不会执行任何控制动作。"
+            )
             sys_prompt = (
-                "你是织布机影子观测器，仅记录运维观察和建议，不能执行任何控制动作。\n"
+                f"你是织布机调度器。{mode_note}\n"
                 "只输出符合 schema 的严格 JSON 对象，禁止解释。\n"
                 "语气要求：简短中文运维日志风格，禁止第一人称、表情符号、置信度百分比或推理链。\n"
-                '输出格式：{"summary":"简短摘要","decisions":[{"kind":"observe|noop|warn|recommend_macro|recommend_charge|recommend_pause|recommend_recalibrate|recommend_stop_mission","slot_id":"phone_01"或null,"action":"动作短语","reason":"简短原因"}]}\n'
+                '输出格式：{"summary":"简短摘要","decisions":[{"kind":"observe|noop|warn|inspect_slot|recommend_macro|recommend_charge|recommend_pause|recommend_recalibrate|propose_mount_cloth|propose_resume_slot|propose_stop_mission","slot_id":"phone_01"或null,"action":"动作短语","reason":"简短原因","params":{}}]}\n'
                 f"decisions 最多返回 {self.cfg.max_decisions_per_tick} 条；状态稳定时返回 1 条 noop 或 observe。"
             )
             user_prompt = json.dumps(
-                {"trigger": trigger, "digest": digest, "state": snapshot},
+                {
+                    "trigger": trigger,
+                    "digest": digest,
+                    "mode": "autopilot" if autopilot_active else "shadow",
+                    "yielded_slots": self.yielded_slots(),
+                    "state": snapshot,
+                },
                 ensure_ascii=False,
             )
             req = LLMRequest(
@@ -301,7 +462,12 @@ class ShadowBrain:
                 self._error_count += 1
                 self._last_error = clean_ops_text(str(exc), max_len=120, fallback="llm_error")
                 self.emit("brain.updated", None, self.summary())
-                return {"skipped": False, "error": self._last_error, "digest": digest, "decisions": []}
+                return {
+                    "skipped": False,
+                    "error": self._last_error,
+                    "digest": digest,
+                    "decisions": [],
+                }
 
             raw = resp.parsed_json if isinstance(resp.parsed_json, dict) else {}
             try:
@@ -323,6 +489,7 @@ class ShadowBrain:
             known_slots = set(self.observer.slot_ids())
             mission_id = self.active_mission.mission_id if self.active_mission else None
             logged: list[dict[str, Any]] = []
+            actions_taken = 0
             items = parsed.decisions[: self.cfg.max_decisions_per_tick]
             if not items:
                 items = [
@@ -338,13 +505,45 @@ class ShadowBrain:
                 kind: DecisionKind = item.kind
                 action = clean_ops_text(item.action, max_len=60, fallback="记录状态")
                 reason = clean_ops_text(item.reason, max_len=120, fallback="状态正常")
-                extra = {
+                shadow = True
+                extra: dict[str, Any] = {
                     "digest": digest,
                     "trigger": trigger,
                     "provider": resp.provider,
                     "model": resp.model,
                     "latency_ms": resp.latency_ms,
                 }
+                if autopilot_active and self.executor is not None:
+                    if self.is_yielded(slot_id):
+                        extra["skipped_reason"] = "human_preempted"
+                    elif kind in TIER2_KIND_MAP:
+                        prop_kind = TIER2_KIND_MAP[kind]
+                        prop_data = dict(item.params)
+                        if prop_kind == "stop_mission" and mission_id:
+                            prop_data.setdefault("mission_id", mission_id)
+                        prop = await self._create_proposal(
+                            prop_kind, slot_id, action, reason, prop_data
+                        )
+                        extra["proposal_id"] = prop["proposal_id"]
+                    elif kind in TIER1_KINDS and actions_taken < self.cfg.max_actions_per_tick:
+                        executed, note, exec_meta = await self.executor.execute_tier1(
+                            item.model_copy(update={"slot_id": slot_id}),
+                            self.active_mission,
+                        )
+                        shadow = not executed
+                        extra["executed"] = executed
+                        extra["exec_note"] = note
+                        if exec_meta:
+                            extra["exec_meta"] = exec_meta
+                        if executed:
+                            actions_taken += 1
+                    elif kind == "inspect_slot" and slot_id:
+                        try:
+                            inspected = await self.executor.inspect_slot(slot_id, self.llm)
+                            extra["inspect_summary"] = inspected.summary
+                        except Exception:
+                            pass
+
                 await self.store.log_brain_decision(
                     self.rack_id,
                     kind,
@@ -352,7 +551,7 @@ class ShadowBrain:
                     reason,
                     slot_id=slot_id,
                     mission_id=mission_id,
-                    shadow=True,
+                    shadow=shadow,
                     data=extra,
                 )
                 self._decision_count += 1
@@ -364,7 +563,7 @@ class ShadowBrain:
                     "kind": kind,
                     "action": action,
                     "reason": reason,
-                    "shadow": True,
+                    "shadow": shadow,
                     "data": extra,
                 }
                 logged.append(event_item)
@@ -380,18 +579,23 @@ class ShadowBrain:
             self.emit("brain.updated", None, self.summary())
             return {
                 "skipped": False,
+                "mode": "autopilot" if autopilot_active else "shadow",
                 "digest": digest,
                 "summary": self._last_summary,
                 "provider": resp.provider,
                 "model": resp.model,
                 "latency_ms": resp.latency_ms,
+                "actions_taken": actions_taken,
                 "decisions": logged,
             }
 
     def summary(self) -> dict[str, Any]:
         return {
-            "mode": "shadow",
+            "mode": "autopilot" if self._mode_getter() == "autopilot" else "shadow",
             "configured": bool(self.llm.describe().get("configured")),
+            "vision_configured": _has_vision_model(self.llm),
+            "pending_proposals": len(self.pending_proposals),
+            "yielded_slots": self.yielded_slots(),
             "eval_count": self._eval_count,
             "skip_count": self._skip_count,
             "decision_count": self._decision_count,
@@ -408,7 +612,9 @@ class ShadowBrain:
             "mission": self.active_mission.model_dump(mode="json")
             if self.active_mission
             else None,
+            "proposals": self.list_pending_proposals(),
             "debounce_s": self.cfg.debounce_s,
             "heartbeat_s": self.cfg.heartbeat_s,
             "min_interval_s": self.cfg.min_interval_s,
+            "human_yield_s": self.cfg.human_yield_s,
         }
