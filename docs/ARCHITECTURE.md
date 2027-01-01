@@ -21,7 +21,7 @@ Provider → 注册与心跳 → 在线目录 → 载体选择
 
 ### 大脑、可配置 LLM 与分层托管
 
-- **多协议 LLM 底座（`src/weaver/clients/llm.py`）**：纯 `httpx` 实现 `LLMRouter`，支持 `openai_compatible`、`anthropic`、`gemini`、`mock` 四种协议；按角色（`fast` / `vision` / `planner`）路由与回退，记录调用耗时/token 至 SQLite `llm_usage` 表。绝不绑定单一厂商或模型。
+- **多协议 LLM 底座（`src/weaver/clients/llm.py`）**：纯 `httpx` 实现 `LLMRouter`，支持 `openai_compatible`、`anthropic`、`gemini`、`mock` 四种协议；按角色（`router` / `planner` / `vision`）路由与回退，记录调用耗时/token 至 SQLite `llm_usage` 表。绝不绑定单一厂商或模型。
 - **三档运行模式（`POST /api/v1/racks/{rack_id}/mode`）**：
   - `standby`（默认）：零自动控制写入。
   - `cruise`：确定性多槽抗互斥调度、电源温控守护、告警受控复位。

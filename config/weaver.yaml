@@ -64,27 +64,29 @@ api:
 # arena_url: http://127.0.0.1:8791
 
 # 可选：厂商无关多协议 LLM 配置（密钥只填环境变量名，绝不写明文密钥）
-# llm:
-#   providers:
-#     primary:
-#       protocol: openai_compatible   # openai_compatible | anthropic | gemini | mock
-#       base_url: https://ark.cn-beijing.volces.com/api/v3
-#       api_key_env: WEAVER_LLM_API_KEY
-#   models:
-#     main:
-#       provider: primary
-#       model_id: your-model-id
-#       vision: true
-#       tools: true
-#   routing:
-#     fast: [main]
-#     vision: [main]
-#     planner: [main]
+llm:
+  providers:
+    primary:
+      protocol: openai_compatible   # openai_compatible | anthropic | gemini | mock
+      base_url: https://ark.cn-beijing.volces.com/api/v3
+      api_key_env: VOLCENGINE_API_KEY
+  models:
+    main:
+      provider: primary
+      model: doubao-seed-2-2-turbo-261215
+      capabilities:
+        vision: true
+        tools: true
+        structured_output: json_object
+  routing:
+    router: [main]
+    planner: [main]
+    vision: [main]
 
 # 可选：全局大脑参数
-# brain:
-#   heartbeat_s: 30.0
-#   debounce_s: 2.0
-#   human_yield_s: 120.0
-#   auto_tune_cooldown_s: 600.0
-#   max_inspect_rounds: 1
+brain:
+  heartbeat_s: 30.0
+  debounce_s: 2.0
+  human_yield_s: 120.0
+  auto_tune_cooldown_s: 600.0
+  max_inspect_rounds: 1

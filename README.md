@@ -10,7 +10,7 @@ Weaver 通过 `loom-gateway` 下发动作与标定，通过网关公告的相机
   - `standby`（待命，默认）：零自动控制写入，仅观测、接遥测、响应显式手控/宏与全景巡检。
   - `cruise`（巡航）：启用确定性多槽抗互斥调度、电源滞回与温控守护、告警受控复位。
   - `autopilot`（托管）：在安全内核之上启用大脑决策循环（Tier 0 观测、Tier 1 安全动作、Tier 2 进队列审批）、按需近拍 `inspect_slot -> re-decide`、单槽人工抢占让权与冷却触发调优。急停或硬件告警强制回落 `standby`。
-- **可配置、厂商无关的 LLM 底座**（`src/weaver/clients/llm.py`）：支持 `openai_compatible`、`anthropic`、`gemini`、`mock` 四种协议与角色路由（`fast` / `vision` / `planner`），用量落盘 `llm_usage` 表。
+- **可配置、厂商无关的 LLM 底座**（`src/weaver/clients/llm.py`）：支持 `openai_compatible`、`anthropic`、`gemini`、`mock` 四种协议与角色路由（`router` / `planner` / `vision`），用量落盘 `llm_usage` 表。
 - **收敛的 Ant Design 5 控制台**：
   - 顶栏唯一命令输入条（`CommandBar`）：短关键词触发快捷操作，自然语言长句直接回车解析为 Mission 或宏并就地一行确认。
   - 顶栏 `队列` 弹窗：统一管理显式宏队列与高风险大脑提案（批准/驳回）。

@@ -10,7 +10,7 @@
   - `src/weaver/macros/`：内置技能注册表、审批流与 `MacroEngine`。
   - `src/weaver/loop/runner.py`：单槽视觉闭环执行，透传 `Options(profile=...)`。
 - **可配置 LLM 与全局大脑层**：
-  - `src/weaver/clients/llm.py`：纯 `httpx` 多协议 `LLMRouter`，支持 `openai_compatible` / `anthropic` / `gemini` / `mock`，不绑定任何单一厂商或模型；按角色（`fast` / `vision` / `planner`）路由并记录 `llm_usage`。
+  - `src/weaver/clients/llm.py`：纯 `httpx` 多协议 `LLMRouter`，支持 `openai_compatible` / `anthropic` / `gemini` / `mock`，不绑定任何单一厂商或模型；按角色（`router` / `planner` / `vision`）路由并记录 `llm_usage`。
   - `src/weaver/clients/arena.py`：`loom-arena` 客户端（`total_score` 为风险分、越低越好；读取 `Desk.snapshot()` 的 `phase` 字段）。
   - `src/weaver/brain/`：`models.py`、`observer.py`、`parser.py`（自然语言 Mission/宏解析）、`shadow.py`（影子决策 + 有界两步 `inspect_slot -> re-decide` + `recommend_tune` 冷却触发）、`executor.py`（Tier 0/1/2 执行边界、人工抢占让权、按需 VLM 复核）、`tuner.py`（硬边界夹紧、考场闭环调优与失败/回归自动回滚）。
   - `src/weaver/api/brain.py`：大脑状态、解析、Mission、提案审批、近拍、复核与闭环调优 REST 接口。
