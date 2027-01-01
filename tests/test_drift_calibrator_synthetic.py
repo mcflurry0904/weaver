@@ -282,3 +282,35 @@ def test_blue_header_screen_with_dark_silver_bezel(slot):
     result = cal.measure(CameraFrame(im, 1, 1, (20, 380), False), slot)
     assert abs(result.yaw_delta_deg) < 0.5
     assert result.drifted is False
+
+
+def test_light_frame_dark_panel_android_whack_and_canvas(slot):
+    truth = rotated(slot, dx=0.0, dy=0.0, yaw=0.0)
+    im = np.full((1200, 1200, 3), 38, np.uint8)
+    px = np.rint(truth * 3).astype(np.int32)
+    # Light cream outer frame (e.g. Android playground/whack or canvas)
+    cv2.fillConvexPoly(im, px, (235, 243, 245))
+
+    def poly(u0, v0, u1, v1):
+        pts = []
+        for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)):
+            top = truth[0] * (1 - u) + truth[1] * u
+            bot = truth[3] * (1 - u) + truth[2] * u
+            pts.append(top * (1 - v) + bot * v)
+        return np.rint(np.asarray(pts) * 3).astype(np.int32)
+
+    # Large dark arcade / canvas interior covering ~55% of screen height with bright UI targets
+    cv2.fillConvexPoly(im, poly(0.06, 0.25, 0.94, 0.80), (47, 34, 34))
+    cv2.fillConvexPoly(im, poly(0.14, 0.31, 0.36, 0.41), (175, 219, 82))
+    cv2.fillConvexPoly(im, poly(0.64, 0.42, 0.86, 0.52), (63, 211, 255))
+    cv2.fillConvexPoly(im, poly(0.64, 0.55, 0.86, 0.65), (76, 73, 255))
+    cal = DriftCalibrator(config())
+    result = cal.measure(CameraFrame(im, 1, 1, (20, 380), False), slot)
+    assert abs(result.yaw_delta_deg) < 0.5
+    assert result.drifted is False
+
+    # Pure dark empty slot must still be rejected
+    dark = np.full((1200, 1200, 3), 38, np.uint8)
+    cv2.fillConvexPoly(dark, px, (47, 34, 34))
+    with pytest.raises(UnsafeCalibration):
+        cal.measure(CameraFrame(dark, 2, 2, (20, 380), False), slot)

@@ -218,7 +218,10 @@ def cloth_steps(
                     "action_hint": "tap",
                     "target": target,
                     "text": text,
-                    "goal_text": f"在QQ画面定位并打开与「{target}」相关的会话或入口",
+                    "goal_text": (
+                        f"若当前为消息列表，优先点击首条会话/群聊（如「{target}」或顶置群聊）进入聊天页，避开顶部搜索框；"
+                        "若已在聊天页，优先点击底部工具栏笑脸表情图标（约 x=0.73, y=0.94）打开贴纸抽屉，避开静态气泡与文本框"
+                    ),
                     "cloth_id": cloth_id,
                     "route": route,
                     "step_index": 0,
@@ -233,7 +236,10 @@ def cloth_steps(
                     "action_hint": "tap",
                     "target": target,
                     "text": text,
-                    "goal_text": f"在QQ会话画面中定位发送/输入/快捷回复按钮以向「{target}」发送「{text}」",
+                    "goal_text": (
+                        f"若贴纸抽屉已打开则点击任意表情贴纸发出；若在聊天页且未打开抽屉则点击底栏笑脸表情图标打开贴纸抽屉；"
+                        f"若存在弹窗则点击取消/关闭；否则向「{target}」发送「{text}」"
+                    ),
                     "cloth_id": cloth_id,
                     "route": route,
                     "step_index": 1,

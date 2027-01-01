@@ -123,3 +123,9 @@
 - [x] `CommandBar` 长自然语言短语支持直接按 `Enter` 触发 `/brain/parse`，短词保持本地快捷匹配。
 - [x] 单测扩充与全量验证：`ruff`、`mypy`（61 文件）、`pytest` 252 项（除已修复导入名的一条外 251 过，修复后 `test_autopilot_brain.py`+`test_arena_tuning.py` 19/19 全过）、`brain/executor.py` 覆盖率 **48% → 92%**、`clients/arena.py` **47% → 89%**、`brain/tuner.py` **71% → 84%**；Playwright E2E（含直接回车自然语言解析）全通。
 - [x] 真实 `exam` 全栈闭环实测通过：`loom.ps1 up -Mode exam` 六服务全 `Ready`，`arena_configured=true`，`loom-arena` `demo` 真实基线/候选卷 → `weaver` 读取真实风险分 `21.523` (`PASS`) → `KEPT` → `rollback` 恢复 `[4, 7]` → 非真人基线采集返回 `503 考场采集失败: 请选择真人录制的标准卷。` 并自动回滚 → `loom.ps1 down` 无超时优雅退出、端口全部释放。
+
+## 真安卓魔法布闭环（`-Android` / ADB，2027-01-02）
+- [x] 上游与编排修复（经用户授权）：`virtual-loom-3d/backend/src/virtual_loom/world.py` 在标定同步 `PUT` 未传 `adapter_type`/`adapter_target`/`adb_serial`/`mock_mode` 时保留现有设备适配器，防止重标定将真安卓洗回白底靶纸；`loom-workspace/scripts/android_bridge.py` 按本地 APK SHA-256 自动覆盖安装更新后的魔法布 APK。
+- [x] Weaver 标定与策略适配：`src/weaver/vision/calibrator.py` 新增惰性 `lit_170` 内环封闭通道（`cv2.erode` 指定 `borderValue=0`）并校验核心区 UI 纹理与无死黑遮挡，兼容真安卓 `playground/whack` 与 `playground/canvas` 深色内屏；`src/weaver/policies/magic_cloth.py` 为 `WhackPolicy` 增加避红叉过滤与街机/结算引导，在 `qq` + `adb` 下放宽 `y_max=0.95` 以触达底部表情工具栏并提示避开输入法/手写笔弹窗；`src/weaver/macros/skills.py` 优化 `send_message` 消息页进群与聊天页开贴纸引导；`src/weaver/brain/shadow.py` 增加按 `cloth_route` 匹配原生玩法的提示。
+- [x] 离线校验全绿：`virtual-loom-3d` 适配器单测 **11 passed**、`loom-workspace` **61 passed, 81 subtests passed**、`weaver` `ruff`/`mypy`（62 文件）/两组 `validate-config`/`pytest -q --cov=weaver` **267 passed**（总覆盖率 **90%**）。
+- [x] 真安卓端到端与托管实测通过：`phone_01`（`emulator-5554`, `cloth_backend="adb"`）全部 7 个路由（`demo_social/feed`、`playground/{whack,cards,canvas,hub}`、`qq/{messages,chat}`）重标定与业务宏 **16/16 COMPLETED**（肉眼确认打地鼠真实得分 `0000→0010`、画布真实荧光成线、QQ 消息页避开搜索框进群聊、QQ 聊天页点开 `y=0.94` 笑脸贴纸抽屉）；随后开启 `autopilot` 混跑 130 秒（`phone_01` 真安卓 + `phone_02`/`phone_03` 虚拟）**0 故障、0 失败、0 大脑错误**，优雅停栈并释放全部端口。

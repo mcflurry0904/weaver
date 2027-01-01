@@ -776,3 +776,31 @@ async def test_empty_viewport_recovery_and_odd_step_direction_guard():
     )
     flipped = await vg_odd.decide_async(content_obs, slot)
     assert isinstance(flipped, Swipe) and flipped.end_px[1] > flipped.start_px[1]
+
+
+async def test_whack_avoids_red_trap_and_qq_adb_toolbar_reach():
+    slot = _make_slot()
+    # Dark arcade board with a large red trap (left) and smaller mint smile (right)
+    arcade = _blank_obs(color=(34, 34, 47))
+    cv2.rectangle(arcade.image, (40, 260), (150, 370), (76, 73, 255), -1)  # red BGR trap
+    cv2.rectangle(arcade.image, (210, 260), (290, 340), (175, 219, 82), -1)  # mint BGR target
+    intent = WhackPolicy(step_index=0).decide(arcade, slot)
+    assert isinstance(intent, Tap)
+    # Screen width 1206: mint target sits on right half (> 603)
+    assert intent.pixel_xy[0] > slot.screen_resolution[0] * 0.5
+
+    # Under qq + adb, VisionGuidedPolicy allows tapping the emoji toolbar at y_norm=0.94
+    vlm_emoji = _mock_vision_router({"action": "tap", "x_norm": 0.73, "y_norm": 0.94})
+    vg_qq_adb = VisionGuidedPolicy(
+        llm=vlm_emoji,
+        goal_text="点击底部笑脸表情图标",
+        cloth_id="qq",
+        route="chat",
+        cloth_backend="adb",
+        action_hint="tap",
+    )
+    emoji_tap = await vg_qq_adb.decide_async(arcade, slot)
+    assert isinstance(emoji_tap, Tap)
+    assert emoji_tap.pixel_xy[1] > slot.screen_resolution[1] * 0.925
+    # Strict verification remains enforced on adb backend
+    assert vg_qq_adb.verify(arcade, arcade).hit is False

@@ -67,10 +67,17 @@ def _clamp_norm(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, float(val)))
 
 
-def _norm_to_screen(obs: ScreenObservation, slot: Slot, xn: float, yn: float) -> Point:
+def _norm_to_screen(
+    obs: ScreenObservation,
+    slot: Slot,
+    xn: float,
+    yn: float,
+    *,
+    y_max: float = _SAFE_Y_MAX,
+) -> Point:
     h, w = obs.image.shape[:2]
     cx = _clamp_norm(xn, _SAFE_X_MIN, _SAFE_X_MAX) * w
-    cy = _clamp_norm(yn, _SAFE_Y_MIN, _SAFE_Y_MAX) * h
+    cy = _clamp_norm(yn, _SAFE_Y_MIN, y_max) * h
     return obs.to_screen(slot, (cx, cy))
 
 
@@ -135,6 +142,7 @@ def _find_interactive_centers(
     min_val: int = 80,
     top_frac: float = 0.16,
     bottom_frac: float = 0.88,
+    avoid_red: bool = False,
 ) -> list[tuple[float, float]]:
     if image.ndim != 3 or image.size == 0:
         return []
@@ -145,7 +153,11 @@ def _find_interactive_centers(
     if roi.size == 0:
         return []
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    mask = np.asarray(((hsv[:, :, 1] >= min_sat) & (hsv[:, :, 2] >= min_val)).astype(np.uint8) * 255)
+    cond = (hsv[:, :, 1] >= min_sat) & (hsv[:, :, 2] >= min_val)
+    if avoid_red:
+        is_red = ((hsv[:, :, 0] <= 12) | (hsv[:, :, 0] >= 168)) & (hsv[:, :, 1] >= 100)
+        cond = cond & (~is_red)
+    mask = np.asarray(cond.astype(np.uint8) * 255)
     mask = np.asarray(cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)), np.uint8)
     mask = np.asarray(cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)), np.uint8)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -182,6 +194,7 @@ async def _vlm_locate_action(
     feed_helper: FeedPolicy,
     step_index: int = 0,
     previous_actions: tuple[str, ...] = (),
+    y_max: float = _SAFE_Y_MAX,
 ) -> ActionIntent | None:
     if llm is None or not _has_vision_model(llm):
         return None
@@ -199,10 +212,14 @@ async def _vlm_locate_action(
                     '只输出严格 JSON：{"action":"tap|swipe","x_norm":0.5,"y_norm":0.5,'
                     '"end_x_norm":0.5,"end_y_norm":0.3,"reason":"简短中文原因"}。\n'
                     "规则：\n"
-                    "1. 坐标为相对画面宽高的 0~1 小数；落点必须在真实按钮、卡片或列表项内部中心，"
-                    "严禁落在卡片之间的空白缝隙、顶栏状态栏（y<0.12）或底栏导航（y>0.92）。\n"
-                    "2. 双列卡片页（如 playground 玩具箱）避免点中线缝隙 x≈0.50，尽量点击与当前高亮边框不同的卡片。\n"
-                    "3. 参考历史步骤，尽量换一个不同的目标或动作（如列表页交替上滑/下滑与点按），避免连续重复点击同一无效位置。"
+                    f"1. 坐标为相对画面宽高的 0~1 小数；落点必须在真实按钮、卡片、图标或列表项内部中心，"
+                    f"严禁落在空白缝隙、静态气泡文本、顶栏状态栏（y<0.12）或系统导航栏（y>{y_max:.2f}）。\n"
+                    "2. 若出现系统/输入法弹窗（如 Try out your stylus、权限框、提示遮罩），优先点击 Cancel/取消/关闭/跳过 消除弹窗。\n"
+                    "3. 双列卡片页（如 playground 玩具箱）避免点中线缝隙 x≈0.50，尽量点击与当前高亮边框不同的卡片。\n"
+                    "4. QQ 聊天页发消息时，严禁点击白色/绿色静态聊天气泡，也尽量避免点文本输入框弹出软键盘或手写笔提示；"
+                    "优先点击底部工具栏笑脸表情图标（约 x=0.73, y=0.94）打开贴纸抽屉，或在贴纸抽屉已打开时直接点击任意表情贴纸发出。\n"
+                    "5. QQ 消息列表页优先点击首条会话进入群聊或切换底部 Tab，避开顶部搜索输入框以免误触手写笔引导弹窗。\n"
+                    "6. 参考历史步骤，尽量换一个不同的目标或动作，避免连续重复点击同一无效位置。"
                 ),
             ),
             LLMMessage(
@@ -248,8 +265,8 @@ async def _vlm_locate_action(
             ey = float(payload.get("end_y_norm", max(_SAFE_Y_MIN, yn - 0.3)))
         except (TypeError, ValueError):
             return None
-        start_px = _norm_to_screen(obs, slot, xn, yn)
-        end_px = _norm_to_screen(obs, slot, ex, ey)
+        start_px = _norm_to_screen(obs, slot, xn, yn, y_max=y_max)
+        end_px = _norm_to_screen(obs, slot, ex, ey, y_max=y_max)
         if abs(end_px[0] - start_px[0]) + abs(end_px[1] - start_px[1]) < 24.0:
             return None
         return Swipe(
@@ -258,7 +275,7 @@ async def _vlm_locate_action(
             end_px=end_px,
             duration_ms=feed_helper._sample_duration_ms(slot, start_px, end_px),
         )
-    return Tap(phone_id=slot.slot_id, pixel_xy=_norm_to_screen(obs, slot, xn, yn))
+    return Tap(phone_id=slot.slot_id, pixel_xy=_norm_to_screen(obs, slot, xn, yn, y_max=y_max))
 
 
 class WhackPolicy(VisualPolicy):
@@ -288,7 +305,7 @@ class WhackPolicy(VisualPolicy):
     def decide(self, obs: ScreenObservation, slot: Slot) -> ActionIntent | None:
         if obs.target is not None:
             return self._target.decide(obs, slot)
-        centers = _find_interactive_centers(obs.image, min_sat=55, min_val=80)
+        centers = _find_interactive_centers(obs.image, min_sat=55, min_val=80, avoid_red=True)
         if centers:
             cx, cy = centers[self._step_index % len(centers)]
             return Tap(phone_id=slot.slot_id, pixel_xy=obs.to_screen(slot, (cx, cy)))
@@ -303,8 +320,9 @@ class WhackPolicy(VisualPolicy):
             obs,
             slot,
             goal_text=(
-                "定位高亮地鼠目标或双列玩具卡片的内部中心并点击；"
-                "避开卡片中间缝隙（x≈0.50）与当前已有高亮边框的卡片"
+                "若为3×4打地鼠街机画面，点击薄荷绿笑脸(+10)/金星(+30)/紫色数字块(×2)，严禁点击红色叉号陷阱(-15)；"
+                "若出现“再来一局”结算弹窗则点击“再来一局”；"
+                "若为双列玩具卡片页，避开中线缝隙（x≈0.50）与当前高亮卡片"
             ),
             cloth_id=self._cloth_id,
             route=self._route,
@@ -517,6 +535,7 @@ class VisionGuidedPolicy(VisualPolicy):
         if recovery is not None:
             return recovery
         hint = self._effective_hint()
+        y_max = 0.95 if (self._cloth_backend == "adb" and self._cloth_id == "qq") else _SAFE_Y_MAX
         vlm_intent = await _vlm_locate_action(
             self._llm,
             obs,
@@ -528,6 +547,7 @@ class VisionGuidedPolicy(VisualPolicy):
             feed_helper=self._feed,
             step_index=self._step_index,
             previous_actions=self._previous_actions,
+            y_max=y_max,
         )
         if vlm_intent is not None:
             if (

@@ -75,6 +75,17 @@ def screen_passes(image: Image) -> Iterator[list[Matrix]]:
     yield _outlines(np.asarray(opened_lit, np.uint8), min_fill=0.85)
     opened_lit_5 = cv2.morphologyEx(lit, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     yield _outlines(np.asarray(opened_lit_5, np.uint8), min_fill=0.85)
+    # 浅色外框包住大面积深色内面板（如真安卓打地鼠/画布）：要求内环亮区封闭，
+    # 且核心区含丰富 UI 纹理/无纯黑遮挡，排除死黑横梁或空洞边框。
+    lit_170 = np.where((gray >= 170) | ((hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 140)), 255, 0).astype(
+        np.uint8
+    )
+    gray_u8 = np.asarray(gray, np.uint8)
+    yield _outlines(lit_170, min_fill=0.45, min_ring_fill=0.82, src_gray=gray_u8)
+    opened_lit_170 = cv2.morphologyEx(lit_170, cv2.MORPH_OPEN, kernel)
+    yield _outlines(
+        np.asarray(opened_lit_170, np.uint8), min_fill=0.45, min_ring_fill=0.82, src_gray=gray_u8
+    )
 
 
 class CachedPasses:
@@ -100,7 +111,12 @@ class CachedPasses:
 
 
 def _outlines(
-    mask: Image, *, min_fill: float = 0.9, fill_mask: Image | None = None
+    mask: Image,
+    *,
+    min_fill: float = 0.9,
+    fill_mask: Image | None = None,
+    min_ring_fill: float | None = None,
+    src_gray: Image | None = None,
 ) -> list[Matrix]:
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     min_area = max(600.0, mask.size * 0.003)
@@ -133,6 +149,28 @@ def _outlines(
         cv2.drawContours(interior, [c], -1, 255, -1, offset=(-x, -y))
         if cv2.mean(check_mask[y : y + h, x : x + w], mask=interior)[0] < min_fill * 255:
             continue
+        if min_ring_fill is not None:
+            ksize = max(5, min(15, int(min(w, h) * 0.09) | 1))
+            eroded = cv2.erode(
+                interior,
+                np.ones((ksize, ksize), np.uint8),
+                borderType=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+            ring = cv2.subtract(interior, eroded)
+            if (
+                np.count_nonzero(ring) == 0
+                or cv2.mean(check_mask[y : y + h, x : x + w], mask=ring)[0] < min_ring_fill * 255
+            ):
+                continue
+            if src_gray is not None:
+                core_pixels = src_gray[y : y + h, x : x + w][eroded > 0]
+                if (
+                    core_pixels.size == 0
+                    or float(np.mean(core_pixels <= 5)) >= 0.02
+                    or float(core_pixels.std()) < 18.0
+                ):
+                    continue
         if abs(cv2.contourArea(quad.astype(np.float32)) / area - 1) < 0.055:
             result.append(quad)
     return result
