@@ -19,6 +19,7 @@ from ..models import (
     ActionIntent,
     Camera,
     Move,
+    Options,
     Point,
     ScreenObservation,
     Slot,
@@ -93,6 +94,10 @@ class SeeDecideActRunner:
         if not self.camera.fresh(ts):
             raise StaleFrame(f"expired observation {ts}")
 
+    def _action_options(self) -> Options | None:
+        profile = self.cfg.scheduler.motion_profile
+        return Options(profile=profile) if profile else None
+
     async def _survey(self, force: bool = False) -> tuple[Slot, bool]:
         trace = self.out.trace
         status = await self.gw.status(trace)
@@ -116,6 +121,7 @@ class SeeDecideActRunner:
                 await self.gw.action(
                     trace,
                     Move(target_mm=watcher.park_point(all_slots, near_mm=near, from_mm=g_pt)),
+                    options=self._action_options(),
                 )
                 await asyncio.sleep(self.cfg.settle_ms / 1000)
         frame = await self.camera.wait(camera, now_ms(), trace)
@@ -126,6 +132,7 @@ class SeeDecideActRunner:
                 Move(
                     target_mm=watcher.park_point(all_slots, near_mm=near, from_mm=frame.gantry_mm)
                 ),
+                options=self._action_options(),
             )
             await asyncio.sleep(self.cfg.settle_ms / 1000)
             frame = await self.camera.wait(camera, now_ms(), trace)
@@ -217,7 +224,7 @@ class SeeDecideActRunner:
             self.review.check(intent.model_dump(mode="json"), self.review.risk)
         self.out.log("intent", intent=intent.model_dump(mode="json"))
         self._fresh(before.timestamp_ms)
-        result = await self.gw.action(trace, intent)
+        result = await self.gw.action(trace, intent, options=self._action_options())
         final = result["execution"]["final_gantry_mm"]
         cal = slot.calibration_points
         uv = project(homography(cal.physical_mm, cal.pixel), [final])[0]

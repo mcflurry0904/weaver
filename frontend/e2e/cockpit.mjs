@@ -17,7 +17,7 @@ const page = await browser.newPage({
   reducedMotion: "reduce",
   locale: "zh-CN",
 });
-const output = "../artifacts/p3_baseline";
+const output = "../artifacts/p4_baseline";
 await mkdir(output, { recursive: true });
 const errors = [];
 function watchErrors(target) {
@@ -452,6 +452,36 @@ try {
   await id("decision-detail").filter({ hasText: "[已执行]" }).waitFor();
   await shot("03_swimlane_autopilot");
   await page.keyboard.press("Escape");
+
+  // P4：闭环调优弹窗 -> 运行实验(KEPT) -> 查看已保留 -> 一键回滚(ROLLED_BACK)
+  const tuneRun = await page.request.post(url + root + "/brain/tuning/run", {
+    data: {
+      patch: { burst_min: 5, burst_max: 8, motion_profile: "tuned_e2e" },
+      baseline_run_id: "run_base",
+      baseline_score: 40.0,
+      candidate_run_id: "cand_e2e",
+      rationale: "降低连击风险分",
+    },
+  });
+  assert(tuneRun.ok());
+  assert.equal((await tuneRun.json()).status, "KEPT");
+  await id("tuning-modal-btn").click();
+  await page.locator(".tuningModal").waitFor();
+  await id("tuning-row").first().getByText("已保留").waitFor();
+  await assertNoScrollbars("1600x980 tuning modal");
+  await assertCleanUI();
+  await shot("01_tuning_modal");
+  const rbUrl = /\/brain\/tuning\/experiments\/[^/]+\/rollback$/;
+  const [rbResp] = await Promise.all([
+    page.waitForResponse(
+      (r) => rbUrl.test(new URL(r.url()).pathname) && r.request().method() === "POST",
+    ),
+    id("tuning-rollback-btn").first().click(),
+  ]);
+  assert(rbResp.ok());
+  await id("tuning-row").first().getByText("已回滚").waitFor();
+  await page.locator(".tuningModal .ant-modal-close").click();
+  await page.locator(".tuningModal").waitFor({ state: "hidden" });
 
   // 急停 / 复位 / 软暂停 / 恢复 / 泳道
   await btn("硬件急停 E-STOP").click();

@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from ..brain import BrainExecutor, CommandParser, RackObserver, ShadowBrain
+from ..brain import BrainExecutor, CommandParser, RackObserver, ShadowBrain, TuningController
 from ..clients.camera import CameraClient, now_ms
 from ..clients.gateway import Alarm, Event, GatewayClient, GatewayError
 from ..clients.llm import LLMRouter
@@ -73,6 +73,7 @@ class MultiSlotOrchestrator:
         self.observer = RackObserver(self)
         self.parser = CommandParser(self.observer, self.llm)
         self.executor = BrainExecutor(self)
+        self.tuner = TuningController(self)
         self.brain = ShadowBrain(
             self.observer,
             self.llm,
@@ -109,6 +110,7 @@ class MultiSlotOrchestrator:
         await self.breaker.restore()
         await self.macros.restore(hold_queued=not self.auto_cruise_enabled)
         await self.brain.restore()
+        await self.tuner.restore()
         self.tasks = [
             asyncio.create_task(fn())
             for fn in (
@@ -326,6 +328,7 @@ class MultiSlotOrchestrator:
             else None,
             brain=self.brain.summary(),
             proposals=self.brain.list_pending_proposals(),
+            tuning=self.tuner.status(),
         )
 
     def broadcast(self) -> None:

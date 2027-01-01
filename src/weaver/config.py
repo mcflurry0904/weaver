@@ -43,6 +43,7 @@ class SchedulerConfig(Contract):
     max_intent_age_ms: PositiveInt = 2000
     max_calibration_failures: PositiveInt = 3
     seed: int | None = None
+    motion_profile: str | None = Field(default=None, pattern=r"^[\w-]+$")
     policies: dict[str, Literal["target_grid", "feed_scroll"]] = Field(default_factory=dict)
 
     @property
@@ -175,6 +176,7 @@ class WeaverConfig(Contract):
     api: ApiConfig = Field(default_factory=ApiConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     brain: BrainConfig = Field(default_factory=BrainConfig)
+    arena_url: str | None = None
     gateway_url: str = "http://127.0.0.1:8760"
     rack_id: str = Field(default="rack_01", pattern=r"^[\w-]+$")
     slot_id: str = Field(default="phone_01", pattern=r"^[\w-]+$")
@@ -219,6 +221,17 @@ class WeaverConfig(Contract):
             or url.fragment
         ):
             raise ValueError("invalid gateway_url")
+        if self.arena_url is not None:
+            aurl = urlsplit(self.arena_url)
+            if (
+                aurl.username is not None
+                or aurl.port == 0
+                or aurl.scheme not in {"http", "https"}
+                or not aurl.hostname
+                or aurl.query
+                or aurl.fragment
+            ):
+                raise ValueError("invalid arena_url")
         if self.hand and (
             self.hand.offset_mm[2] <= self.hand.plane_z_mm
             or self.hand.offset_mm[2] <= self.hand.target_z_mm
@@ -274,6 +287,8 @@ def load_config(
         data.setdefault("api", {})["port"] = port
     if url := os.getenv("LOOM_GATEWAY_URL"):
         data["gateway_url"] = url.rstrip("/")
+    if arena := os.getenv("WEAVER_ARENA_URL"):
+        data["arena_url"] = arena.rstrip("/")
     llm_data = data.get("llm")
     has_providers = isinstance(llm_data, dict) and bool(llm_data.get("providers"))
     base_url = os.getenv("WEAVER_LLM_BASE_URL", "").strip()

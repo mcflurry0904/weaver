@@ -23,6 +23,21 @@ class TickRequest(Contract):
     trigger: str = "manual"
 
 
+class TuningApplyRequest(Contract):
+    patch: dict[str, Any] = Field(default_factory=dict)
+    rationale: str = "手动热调优"
+
+
+class TuningRunRequest(Contract):
+    patch: dict[str, Any] | None = None
+    baseline_run_id: str | None = None
+    baseline_score: float | None = None
+    candidate_run_id: str | None = None
+    duration_s: int = Field(default=20, ge=1, le=600)
+    max_arena_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    rationale: str = ""
+
+
 def brain_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
     root = "/api/v1/racks/{rack_id}"
 
@@ -147,3 +162,54 @@ def brain_routes(app: FastAPI, rt: MultiSlotOrchestrator) -> None:
             raise HTTPException(422, str(exc)) from exc
         except LLMError as exc:
             raise HTTPException(502, str(exc)) from exc
+
+    @app.get(root + "/brain/tuning/status")
+    async def tuning_status(rack_id: str) -> dict[str, Any]:
+        check(rack_id)
+        return rt.tuner.status()
+
+    @app.get(root + "/brain/tuning/experiments")
+    async def tuning_experiments(
+        rack_id: str, limit: int = Query(30, ge=1, le=100)
+    ) -> list[dict[str, Any]]:
+        check(rack_id)
+        return await rt.store.tuning_experiments(rack_id, limit=limit)
+
+    @app.post(root + "/brain/tuning/apply")
+    async def tuning_apply(rack_id: str, body: TuningApplyRequest) -> dict[str, Any]:
+        check(rack_id)
+        try:
+            return await rt.tuner.apply_direct(body.patch, rationale=body.rationale)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post(root + "/brain/tuning/run")
+    async def tuning_run(rack_id: str, body: TuningRunRequest | None = None) -> dict[str, Any]:
+        check(rack_id)
+        req = body or TuningRunRequest()
+        try:
+            return await rt.tuner.run_experiment(
+                patch=req.patch,
+                baseline_run_id=req.baseline_run_id,
+                baseline_score=req.baseline_score,
+                candidate_run_id=req.candidate_run_id,
+                duration_s=req.duration_s,
+                max_arena_score=req.max_arena_score,
+                rationale=req.rationale,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.post(root + "/brain/tuning/experiments/{exp_id}/rollback")
+    async def tuning_rollback(rack_id: str, exp_id: str) -> dict[str, Any]:
+        check(rack_id)
+        try:
+            return await rt.tuner.rollback(exp_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc

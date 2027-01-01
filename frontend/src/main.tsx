@@ -22,6 +22,7 @@ import {
   ExperimentOutlined,
   MoreOutlined,
   PauseOutlined,
+  SlidersOutlined,
   StopFilled,
   ThunderboltOutlined,
 } from "@ant-design/icons";
@@ -45,6 +46,7 @@ import { Stage } from "./Stage";
 import { Tools } from "./Tools";
 import { QueueButton, QueueModal, Swimlane } from "./Queue";
 import { SentryView, Providers, SentryEntry, sentryRate } from "./Sentry";
+import { TuningModal } from "./Tuning";
 import "./style.css";
 
 function rackHealth(
@@ -411,6 +413,7 @@ function Cockpit() {
   const [services, view] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [swimlaneOpen, setSwimlaneOpen] = useState(false);
+  const [tuningOpen, setTuningOpen] = useState(false);
   const data = useCockpit(id, slot || "");
   const { state, live, providers, sentry } = data;
   useEffect(() => {
@@ -529,6 +532,7 @@ function Cockpit() {
             focus={focus}
             openQueue={() => setQueueOpen(true)}
             openSwimlane={() => setSwimlaneOpen(true)}
+            openTuning={() => setTuningOpen(true)}
           />
         )}
         {state?.mission?.status === "ACTIVE" && (
@@ -629,6 +633,17 @@ function Cockpit() {
               data.cloths.length +
               " 块可用"}
         </button>
+        {state?.tuning?.arena_configured && (
+          <button
+            type="button"
+            className="row showProviders"
+            data-testid="tuning-modal-btn"
+            onClick={() => setTuningOpen(true)}
+          >
+            <SlidersOutlined />
+            闭环调优
+          </button>
+        )}
         <span className="grow" />
         <Modal
           centered
@@ -639,6 +654,13 @@ function Cockpit() {
         >
           <Providers providers={providers} failed={data.catalogFailed} />
         </Modal>
+        <TuningModal
+          open={tuningOpen}
+          onClose={() => setTuningOpen(false)}
+          root={root}
+          tuning={state?.tuning}
+          tuningSeq={data.tuningSeq}
+        />
         {state && (
           <Swimlane
             state={state}

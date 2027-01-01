@@ -1,18 +1,13 @@
-# ACCEPTANCE.md - P3 验收清单（分级自主托管 + 高危提案 + 人工抢占让路 + 按需视觉复核）
+# ACCEPTANCE.md - P4 验收清单（闭环 `loom-arena` 调优 + `options.profile` 透传）
 
 核心不变量：
-- **三级权限边界**：
-  - Tier 0（只读）：`observe`、`noop`、`warn`、`inspect_slot`，零写入。
-  - Tier 1（托管自动执行）：`recommend_macro`、`recommend_charge`、`recommend_pause`、`recommend_recalibrate`，仅在 `run_mode == "autopilot"`、未暂停/未熔断、且目标槽未处于人工抢占让路窗口内时执行，受 Mission 槽位/载体边界及 `PowerThermalGuard` 约束，写库 `shadow=False`。
-  - Tier 2（高危提案）：`mount_cloth`、`unmount_cloth`、`stop_mission`、`resume_slot`，**永不自动执行**，一律入库 `brain_proposals(status="PENDING")` 并汇入现有 `队列` Modal 供人工 `批准/驳回`。急停与熔断复位始终仅允许人工操作。
-- **人工抢占让路**：人工对某槽位执行控制（手控任务/宏/电源/暂停/恢复/档案/挂卸布）后，大脑在 `human_yield_s`（默认 60s）内自动让出该槽控制权，不影响其他槽位。
-- **按需视觉复核**：`画面复核` 仅在待审态由人工点击触发，返回单行建议结论，**绝不自动放行**。
-- **UI 收敛与去 AI 味**：不新增面板/抽屉/聊天框，零置信度百分比/推理链/成功 toast，`1600×980` 与 `1440×900` 零滚动条。
+- **仅在 `exam` 模式注入 `arena_url`**：`loom-workspace/scripts/config.py` 只在 `mode == "exam"` 且启用 `loom-arena` 时将 `arena_url` 写入 `.runtime/weaver.yaml`；未配置时调优接口返 `503`，前端底栏不显示入口。
+- **硬边界钳位与自动回滚**：所有热调优 `SchedulerConfig` 参数必须经过 `TUNABLE_BOUNDS` 钳位与关系校验（`burst_min <= burst_max`、`cooldown_ms <= cooldown_max_ms`、`intra_burst_min_ms <= intra_burst_max_ms`）；风险分（`total_score`）变差、`verdict == "HIGH_RISK"` 或超过 `max_arena_score` 时必须自动回滚（`ROLLED_BACK`）。
+- **UI 收敛与去 AI 味**：底栏仅在 `arena_configured` 时显示单个 `闭环调优` 入口按钮，弹窗内展示当前参数、实验记录（基线分/候选分/Δ/状态）与一键 `回滚`；零禁词（`\b(AI|Agent|HITL|Eval)\b|loom-arena|✨|置信度|让我`）、`1600×980` 与 `1440×900` 零滚动条。
 
 完成后逐项核对：
-1. `ruff check src tests`、`mypy src`（strict）、两组 `validate-config` 全绿。
-2. `pytest -q --cov=weaver` 全绿（含新增 `tests/test_autopilot_brain.py`）。
-3. `loom-workspace` `pytest -q scripts/test_workspace.py` 全绿。
-4. 前端 `typecheck` + `build` + `scripts/verify_ui_v2.py` 全绿（含托管切换、Tier 1 执行、Tier 2 提案入队与批准/驳回、`画面复核`、`大脑决策` 泳道、急停回落 `待命`、零滚动条、零禁词）。
-5. `artifacts/p3_baseline/` 截图经视觉核对。
-6. 双模型（火山方舟 + Colab T4 `Qwen/Qwen2.5-VL-3B-Instruct`）真图 `inspect_slot`、HITL `画面复核` 与托管决策 JSON 实证通过；Colab 会话销毁且 `colab sessions` 为空。
+1. `ruff check src tests scripts/p2_shadow_soak.py`、`mypy src`（strict）、两组 `validate-config` 全绿。
+2. `pytest -q --cov=weaver` 全绿（含新增 `tests/test_arena_tuning.py`）。
+3. `loom-workspace` `pytest -q scripts/test_workspace.py` 全绿（含 `exam` 注入 `arena_url`、`dev` 不注入断言）。
+4. 前端 `typecheck` + `build` + `scripts/verify_ui_v2.py` 全绿（含 `闭环调优` 弹窗、实验 `KEPT`、一键 `回滚`、`01_tuning_modal.png` 视觉核对）。
+5. 火山方舟（`doubao-seed-2-1-lite-260915`）真模型调优建议 `propose_patch()` -> 钳位校验通过；`colab sessions` 保持为空。

@@ -471,3 +471,69 @@ class StateStore:
                 "UPDATE brain_proposals SET status=? WHERE rack_id=? AND proposal_id=?",
                 (status, rack, proposal_id),
             )
+
+    async def save_tuning_experiment(
+        self,
+        rack: str,
+        exp_id: str,
+        status: str,
+        baseline_score: float | None,
+        candidate_score: float | None,
+        delta_score: float | None,
+        data: dict[str, Any],
+    ) -> None:
+        await self._conn().execute(
+            """INSERT OR REPLACE INTO tuning_experiments(
+                exp_id,ts_ms,rack_id,status,baseline_score,candidate_score,delta_score,data
+            ) VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                exp_id,
+                now_ms(),
+                rack,
+                status,
+                baseline_score,
+                candidate_score,
+                delta_score,
+                json.dumps(data, allow_nan=False),
+            ),
+        )
+
+    async def tuning_experiments(self, rack: str, limit: int = 30) -> list[dict[str, Any]]:
+        rows = await self._conn().execute_fetchall(
+            """SELECT exp_id,ts_ms,rack_id,status,baseline_score,candidate_score,delta_score,data
+            FROM tuning_experiments WHERE rack_id=? ORDER BY ts_ms DESC LIMIT ?""",
+            (rack, limit),
+        )
+        return [
+            {
+                "exp_id": r[0],
+                "ts_ms": r[1],
+                "rack_id": r[2],
+                "status": r[3],
+                "baseline_score": r[4],
+                "candidate_score": r[5],
+                "delta_score": r[6],
+                "data": json.loads(r[7]),
+            }
+            for r in rows
+        ]
+
+    async def get_tuning_experiment(self, rack: str, exp_id: str) -> dict[str, Any] | None:
+        rows = await self._conn().execute_fetchall(
+            """SELECT exp_id,ts_ms,rack_id,status,baseline_score,candidate_score,delta_score,data
+            FROM tuning_experiments WHERE rack_id=? AND exp_id=? LIMIT 1""",
+            (rack, exp_id),
+        )
+        r = next(iter(rows), None)
+        if r is None:
+            return None
+        return {
+            "exp_id": r[0],
+            "ts_ms": r[1],
+            "rack_id": r[2],
+            "status": r[3],
+            "baseline_score": r[4],
+            "candidate_score": r[5],
+            "delta_score": r[6],
+            "data": json.loads(r[7]),
+        }

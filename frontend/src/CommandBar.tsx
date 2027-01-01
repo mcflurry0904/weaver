@@ -13,6 +13,7 @@ import {
   RadarChartOutlined,
   ScanOutlined,
   SearchOutlined,
+  SlidersOutlined,
   SwapOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
@@ -51,6 +52,7 @@ export function CommandBar({
   focus,
   openQueue,
   openSwimlane,
+  openTuning,
 }: {
   state: Snapshot;
   root: string;
@@ -59,6 +61,7 @@ export function CommandBar({
   focus: (id: string) => void;
   openQueue: () => void;
   openSwimlane: () => void;
+  openTuning?: () => void;
 }) {
   const inputRef = useRef<InputRef>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -180,6 +183,21 @@ export function CommandBar({
           openSwimlane();
         },
       },
+      ...(state.tuning?.arena_configured && openTuning
+        ? [
+            {
+              id: "tuning",
+              group: "动作" as const,
+              title: "打开闭环调优",
+              hint: "参数实验与回滚",
+              icon: <SlidersOutlined />,
+              onSelect: () => {
+                setOpen(false);
+                openTuning();
+              },
+            },
+          ]
+        : []),
       {
         id: "mode-toggle",
         group: "动作",

@@ -339,6 +339,19 @@ class Demo(Matrix):
             }
         )
 
+    async def arena_library(self, req):
+        return web.json_response({"default": "run_base"})
+
+    async def arena_report(self, req):
+        return web.json_response(
+            {
+                "total_score": 24.0,
+                "verdict": "PASS",
+                "weights": {},
+                "layers": {},
+            }
+        )
+
     async def telemetry(self):
         i = 0
         while True:
@@ -379,6 +392,7 @@ async def exercise(gw, folder):
         frame_timeout_s=10,
         max_age_ms=2000,
         poll_ms=5,
+        arena_url=gw.url,
         llm=dict(
             providers=dict(
                 stub=dict(
@@ -499,6 +513,8 @@ async def main():
     app.router.add_get("/api/cameras/{name}/snapshot.jpg", gw.snapshot)
     app.router.add_get("/api/cameras/{name}/stream.mjpg", gw.mjpeg)
     app.router.add_post("/v1/chat/completions", gw.mock_llm)
+    app.router.add_get("/api/v1/console/library", gw.arena_library)
+    app.router.add_get("/api/v1/console/report.json", gw.arena_report)
     async with TestServer(app) as server:
         gw.url = str(server.make_url("/")).rstrip("/")
         with tempfile.TemporaryDirectory(dir=ROOT / "artifacts") as folder:

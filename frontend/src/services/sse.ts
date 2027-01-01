@@ -69,6 +69,7 @@ export const events = [
   "brain.decision",
   "brain.updated",
   "brain.proposal",
+  "brain.tuning",
 ];
 
 function useCatalog(version: number) {
@@ -116,6 +117,7 @@ export function useCockpit(rackId: string, current: string) {
   const [sentry, observe] = useState<Sentry>();
   const [epoch, refresh] = useState(0);
   const [brainSeq, bumpBrain] = useState(0);
+  const [tuningSeq, bumpTuning] = useState(0);
   const { message } = App.useApp();
   useEffect(() => {
     if (!rackId) return;
@@ -149,6 +151,13 @@ export function useCockpit(rackId: string, current: string) {
       }
       if (type === "brain.updated") {
         set((prev) => (prev ? { ...prev, brain: p } : prev));
+        return;
+      }
+      if (type === "brain.tuning") {
+        if (p?.tuning) {
+          set((prev) => (prev ? { ...prev, tuning: p.tuning } : prev));
+        }
+        bumpTuning((i) => i + 1);
         return;
       }
       if (type === "brain.proposal") {
@@ -262,5 +271,5 @@ export function useCockpit(rackId: string, current: string) {
     };
   }, [sentry, rackId, live]);
   const frames = timeline?.path === path ? timeline.frames : [];
-  return { state, live, frames, ...catalog, sentry, path, brainSeq };
+  return { state, live, frames, ...catalog, sentry, path, brainSeq, tuningSeq };
 }

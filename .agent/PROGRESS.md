@@ -107,4 +107,12 @@
 - [x] 验收全绿：`ruff`、`mypy`（59 文件）、两组 `validate-config`、`pytest` **241 passed**（总覆盖率 **89%**）、Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、零滚动条、零禁词）。
 - [x] 火山方舟（`doubao-seed-2-1-lite-260915`）真图 P3 实证通过（`inspect` `2038.8 ms` / `vlm_review` `1608.5 ms` `verdict=uncertain` / `autopilot_tick` `1745.9 ms` `["observe","propose_resume_slot"]`）。
 - [x] Colab T4（`Qwen/Qwen2.5-VL-3B-Instruct`，完整 `src/weaver` 包零代码切换）真图 P3 实证通过（`inspect` `2422.7 ms` / `vlm_review` `1280.9 ms` `verdict=ok` / `autopilot_tick` `4642.9 ms` `["recommend_pause","propose_resume_slot"]`）；会话已销毁且 `colab sessions` 为空。
-- [ ] 待用户审阅 P3 截图与验收结果并签收提交（未提交 P3、未启动 P4）。
+- [x] P3 验收通过并完成阶段提交（`weaver` `3f351d0`）。
+
+## P4：闭环 `loom-arena` 调优（2027-01-01）
+- [x] 新增 `src/weaver/clients/arena.py`、`src/weaver/brain/tuner.py`（硬边界钳位、关系约束、热更新、自动回滚与手动一键回滚）、`SchedulerConfig.motion_profile` 与 `gw.action(options=Options(profile=...))` 透传。
+- [x] `storage/store.py` 补齐 `tuning_experiments` 持久化；`api/brain.py` 新增 `/brain/tuning/{status,experiments,apply,run}` 与 `.../rollback`；`loom-workspace/scripts/config.py` 仅在 `exam` 模式下注入 `arena_url`。
+- [x] 前端收敛 UI：仅在 `arena_configured` 时于底栏显示 `闭环调优` 入口与命令栏快捷项，弹窗内展示当前参数、实验记录与一键 `回滚`。
+- [x] 验收全绿：`ruff`、`mypy`（61 文件）、两组 `validate-config`、`pytest` **246 passed**（总覆盖率 **88%**）、`loom-workspace` **60 passed, 81 subtests passed**、前端 `typecheck`/`build`/Playwright E2E 全通（`startup_writes=0`、`errors=[]`、`estops=1`、`resets=1`、`collisions=0`、零滚动条、零禁词）。
+- [x] 火山方舟（`doubao-seed-2-1-lite-260915`）调优建议实证通过（`clamp_notes=[]`、风险分与运维说明合规）；`colab sessions` 为空。
+- [x] P4 验收通过并完成阶段提交（`weaver` 与 `loom-workspace`）。P1→P4 全部交付完毕。

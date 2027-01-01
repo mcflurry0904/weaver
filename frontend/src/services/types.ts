@@ -273,6 +273,39 @@ export interface ParseResult {
   model?: string;
   latency_ms?: number;
 }
+export interface TuningExperiment {
+  exp_id: string;
+  ts_ms?: number;
+  rack_id: string;
+  status: "KEPT" | "ROLLED_BACK" | "APPLIED";
+  baseline_score: number | null;
+  candidate_score: number | null;
+  delta_score: number | null;
+  data?: {
+    rationale?: string;
+    verdict?: string;
+    patch?: Record<string, unknown>;
+    clamp_notes?: string[];
+  };
+}
+export interface TuningStatus {
+  arena_configured: boolean;
+  arena_url?: string | null;
+  scheduler: {
+    burst_min: number;
+    burst_max: number;
+    cooldown_ms: number;
+    cooldown_max_ms: number | null;
+    switch_floor_ms: number;
+    jitter_ms: number;
+    intra_burst_median_ms: number;
+    intra_burst_sigma: number;
+    intra_burst_min_ms: number;
+    intra_burst_max_ms: number;
+    motion_profile: string | null;
+  };
+  latest?: TuningExperiment | null;
+}
 export interface Snapshot {
   rack: Rack;
   slots: Slot[];
@@ -281,6 +314,7 @@ export interface Snapshot {
   mission?: Mission | null;
   brain?: BrainSummary;
   proposals?: BrainProposal[];
+  tuning?: TuningStatus;
 }
 export const explicit = (m: Run) => m.source === "macro_manual";
 export const pending = (m?: Run) => m?.status === "AWAITING_APPROVAL";

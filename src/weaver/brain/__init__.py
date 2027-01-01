@@ -18,6 +18,7 @@ from .models import (
 from .observer import RackObserver
 from .parser import CommandParser
 from .shadow import ShadowBrain
+from .tuner import TuningController, clamp_scheduler_patch
 
 __all__ = [
     "BrainExecutor",
@@ -36,6 +37,8 @@ __all__ = [
     "ShadowBrain",
     "ShadowDecisionItem",
     "ShadowTickOutput",
+    "TuningController",
     "VlmReviewResult",
+    "clamp_scheduler_patch",
     "clean_ops_text",
 ]
