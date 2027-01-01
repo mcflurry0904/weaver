@@ -186,7 +186,17 @@ function Safety({
           },
           {
             value: "autopilot",
-            label: "托管",
+            label: (
+              <Tooltip
+                title={
+                  !brainConfigured && currentMode !== "autopilot"
+                    ? "未配置大模型，请先配置 WEAVER_LLM_* 或 weaver.yaml"
+                    : undefined
+                }
+              >
+                <span>托管</span>
+              </Tooltip>
+            ),
             disabled:
               currentMode !== "autopilot" && (!rack.ready || !brainConfigured),
           },

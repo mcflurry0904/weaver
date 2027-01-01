@@ -98,6 +98,11 @@ export function Stage({
     (s.temp_c != null &&
       rack.temp_high_c != null &&
       s.temp_c >= rack.temp_high_c);
+  const quotaFull =
+    !s.charging &&
+    powerMode !== "force_on" &&
+    maxCharging != null &&
+    chargingCount >= maxCharging;
 
   useEffect(() => {
     setPowerError("");
@@ -183,6 +188,7 @@ export function Stage({
   const reading = frames.find((f) => f.survey)?.survey;
   const verified = recent.find((f) => f.verification)?.verification;
   const diagIssue =
+    Boolean(s.faulted) ||
     Boolean(verified && !verified.hit) ||
     Boolean(s.drift || projection?.drift) ||
     Boolean(projection?.occluded);
@@ -434,6 +440,25 @@ export function Stage({
               </div>
             )}
 
+            {s.faulted && !run && (
+              <div className="faultBox" role="alert">
+                <span>连续失败已隔离</span>
+                <Button
+                  size="small"
+                  type="primary"
+                  danger
+                  icon={<AimOutlined />}
+                  data-testid="fault-recalibrate-btn"
+                  disabled={!ready || disabled || running || s.paused || s.hot}
+                  onClick={() =>
+                    void send(path + "/tasks", { kind: "recalibrate" }, "POST")
+                  }
+                >
+                  视觉重标定并恢复
+                </Button>
+              </div>
+            )}
+
             {review && (
               <div className="approval" role="region" aria-label="单步审批">
                 <b>{step?.error || "请核对拟执行目标"}</b>
@@ -450,6 +475,7 @@ export function Stage({
                 ) : (
                   <div className="row">
                     <Button
+                      size="small"
                       type="primary"
                       disabled={
                         !ready ||
@@ -468,6 +494,7 @@ export function Stage({
                     </Button>
                     <Tooltip title="重拍重算">
                       <Button
+                        size="small"
                         disabled={disabled}
                         icon={<ReloadOutlined />}
                         onClick={() => decision("replan")}
@@ -476,6 +503,7 @@ export function Stage({
                       </Button>
                     </Tooltip>
                     <Button
+                      size="small"
                       danger
                       disabled={disabled}
                       icon={<CloseOutlined />}
@@ -528,9 +556,11 @@ export function Stage({
               >
                 <i className={"dot " + (diagIssue ? "wait" : "ok")} />
                 <span>
-                  {diagIssue
-                    ? "视觉 / 标定存在异常"
-                    : "标定正常 · 无遮挡"}
+                  {s.faulted
+                    ? "机位已隔离 · 需重标定恢复"
+                    : diagIssue
+                      ? "视觉 / 标定存在异常"
+                      : "标定正常 · 无遮挡"}
                 </span>
                 <span className="grow" />
                 {showDiag ? <DownOutlined /> : <RightOutlined />}
@@ -603,7 +633,9 @@ export function Stage({
                   title={
                     thermalLocked
                       ? "当前处于高温降载状态，禁止强制充电"
-                      : undefined
+                      : quotaFull
+                        ? `当前并发充电已达上限（${chargingCount}/${maxCharging}），请先对其余充电中机位点「停充」`
+                        : undefined
                   }
                 >
                   <span className="powerTipWrap">
@@ -611,7 +643,7 @@ export function Stage({
                       type="button"
                       data-testid="power-mode-force_on"
                       aria-pressed={powerMode === "force_on"}
-                      disabled={disabled || powerBusy || thermalLocked}
+                      disabled={disabled || powerBusy || thermalLocked || quotaFull}
                       onClick={() => void switchPower("force_on")}
                     >
                       强充

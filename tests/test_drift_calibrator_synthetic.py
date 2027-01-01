@@ -206,3 +206,41 @@ def test_match_slots_subset_with_rotation(slot):
     assert pairs == list(enumerate(range(len(present)))) or pairs == [
         (slot_idx, cand_idx) for cand_idx, slot_idx in enumerate(present)
     ]
+
+
+def test_colorful_social_screen_with_clamp_reflection(slot):
+    truth = rotated(slot, dx=5, dy=-3, yaw=4)
+    im = np.full((1200, 1200, 3), 38, np.uint8)
+    px = np.rint(truth * 3).astype(np.int32)
+    cv2.fillConvexPoly(im, px, (250, 250, 250))
+
+    # Draw saturated colorful media cards covering >40% of the white interior.
+    def poly(u0, v0, u1, v1):
+        pts = []
+        for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)):
+            top = truth[0] * (1 - u) + truth[1] * u
+            bot = truth[3] * (1 - u) + truth[2] * u
+            pts.append(top * (1 - v) + bot * v)
+        return np.rint(np.asarray(pts) * 3).astype(np.int32)
+
+    cv2.fillConvexPoly(im, poly(0.08, 0.12, 0.92, 0.34), (40, 175, 235))
+    cv2.fillConvexPoly(im, poly(0.08, 0.40, 0.92, 0.62), (210, 90, 200))
+    cv2.fillConvexPoly(im, poly(0.08, 0.68, 0.92, 0.90), (150, 195, 50))
+
+    # Attach a bright metallic clamp reflection directly to the top bezel.
+    mid_top = np.rint(((truth[0] + truth[1]) / 2) * 3).astype(np.int32)
+    cv2.circle(im, (int(mid_top[0]), int(mid_top[1]) - 6), 14, (190, 190, 190), -1)
+
+    cal = DriftCalibrator(config())
+    result = cal.measure(CameraFrame(im, 1, 1, (20, 380), False), slot)
+    error = np.linalg.norm(np.array(result.calibration.physical_mm) - truth, axis=1)
+    assert result.drifted
+    assert max(error) < 1.0
+    assert abs(result.yaw_delta_deg - 4.0) < 0.5
+
+    # A hollow white bezel frame with a black interior must still be rejected.
+    hollow = np.full((1200, 1200, 3), 38, np.uint8)
+    cv2.fillConvexPoly(hollow, px, (250, 250, 250))
+    cv2.fillConvexPoly(hollow, poly(0.10, 0.10, 0.90, 0.90), (15, 15, 15))
+    with pytest.raises(UnsafeCalibration):
+        cal.measure(CameraFrame(hollow, 2, 2, (20, 380), False), slot)

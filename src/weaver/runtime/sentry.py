@@ -18,7 +18,7 @@ from ..clients.gateway import Alarm, Busy
 from ..macros.engine import Conflict
 from ..models import CameraFrame, DriftResult, Move, Size, Slot
 from ..scheduler.arbiter import Priority, RackArbiter, Work, trace_id
-from ..vision.calibrator import DriftCalibrator, UnsafeCalibration, screen_passes
+from ..vision.calibrator import CachedPasses, DriftCalibrator, UnsafeCalibration
 from ..vision.geometry import Matrix, canvas_size, project, rectify
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def measure_table(
     except UnsafeCalibration:
         return None, {}
     measurements = {}
-    passes = list(screen_passes(frame.image))
+    passes = CachedPasses(frame.image)
     for slot in slots:
         try:
             measurements[slot.slot_id] = cal.measure(frame, slot, passes=passes)

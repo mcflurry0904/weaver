@@ -61,14 +61,44 @@ def screen_passes(image: Image) -> Iterator[list[Matrix]]:
     lit = np.where((gray >= 110) | ((hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 75)), 255, 0).astype(
         np.uint8
     )
+    # 白底彩色卡片场景：保留精确白色外轮廓，用发光区掩膜检查内部填充率，避开外侧夹爪反光。
+    yield _outlines(np.asarray(mask, np.uint8), min_fill=0.85, fill_mask=lit)
+    yield _outlines(np.asarray(opened, np.uint8), min_fill=0.85, fill_mask=lit)
     yield _outlines(lit, min_fill=0.85)
     opened_lit = cv2.morphologyEx(lit, cv2.MORPH_OPEN, kernel)
     yield _outlines(np.asarray(opened_lit, np.uint8), min_fill=0.85)
+    opened_lit_5 = cv2.morphologyEx(lit, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    yield _outlines(np.asarray(opened_lit_5, np.uint8), min_fill=0.85)
 
 
-def _outlines(mask: Image, *, min_fill: float = 0.9) -> list[Matrix]:
+class CachedPasses:
+    """按需惰性计算并缓存同一帧的屏幕分割候选，避免多数槽位在首轮命中时白跑后续高开销通道。"""
+
+    def __init__(self, image: Image):
+        self._it = iter(screen_passes(image))
+        self._cache: list[list[Matrix]] = []
+
+    def __iter__(self) -> Iterator[list[Matrix]]:
+        idx = 0
+        while True:
+            if idx < len(self._cache):
+                yield self._cache[idx]
+            else:
+                try:
+                    nxt = next(self._it)
+                except StopIteration:
+                    return
+                self._cache.append(nxt)
+                yield nxt
+            idx += 1
+
+
+def _outlines(
+    mask: Image, *, min_fill: float = 0.9, fill_mask: Image | None = None
+) -> list[Matrix]:
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     min_area = max(600.0, mask.size * 0.003)
+    check_mask = mask if fill_mask is None else fill_mask
     result = []
     for c in contours:
         # RETR_LIST 保留白底板内的亮屏。排除反向的孔洞轮廓（黑机身、夹具外沿）。
@@ -95,7 +125,7 @@ def _outlines(mask: Image, *, min_fill: float = 0.9) -> list[Matrix]:
             continue
         interior = np.zeros((h, w), np.uint8)
         cv2.drawContours(interior, [c], -1, 255, -1, offset=(-x, -y))
-        if cv2.mean(mask[y : y + h, x : x + w], mask=interior)[0] < min_fill * 255:
+        if cv2.mean(check_mask[y : y + h, x : x + w], mask=interior)[0] < min_fill * 255:
             continue
         if abs(cv2.contourArea(quad.astype(np.float32)) / area - 1) < 0.055:
             result.append(quad)
@@ -337,7 +367,11 @@ class DriftCalibrator:
         return best[1], best[2]
 
     def _matches_any(
-        self, frame: CameraFrame, visible: list[Slot], passes: list[list[Matrix]], bezel_mm: float
+        self,
+        frame: CameraFrame,
+        visible: list[Slot],
+        passes: Iterable[list[Matrix]],
+        bezel_mm: float,
     ) -> bool:
         for slot in visible:
             for quads in passes:
@@ -361,7 +395,7 @@ class DriftCalibrator:
             visible = [s for s in slots if not frame.z_down and not self.watcher.occluded(frame, s)]
             if not visible:
                 return self.img_to_mm
-            passes = list(screen_passes(frame.image))
+            passes = CachedPasses(frame.image)
             bezel_options = [self.bezel_mm] if self.bezel_mm == 0 else [self.bezel_mm, 0.0]
             for bz in bezel_options:
                 if self._matches_any(frame, visible, passes, bz):
