@@ -1,22 +1,44 @@
 # Weaver 架构
 
-## v2.1 控制路径
+## 当前控制路径（P1–P4）
 
 ```text
 Provider → 注册与心跳 → 在线目录 → 载体选择
 浏览器 → FastAPI → 按机位挂载或卸载 → Provider
-浏览器 → FastAPI → MacroParser / MacroSkill → MacroEngine → SQLite
+浏览器 (CommandBar) → POST /brain/parse → LLMRouter → Mission / 宏确认 → SQLite
+全局大脑 (ShadowBrain / BrainExecutor / ArenaTuner) → Tier 0/1/2 分层授权
+  ├─ Tier 0（只读观测）→ 高空哨兵 / 近拍 inspect_slot / 按需画面复核 review_macro_step
+  ├─ Tier 1（安全执行）→ start/stop_macro、recalibrate、set_slot_control_mode、recommend_tune（带冷却）
+  └─ Tier 2（高风险审批）→ brain_proposals → 顶栏「队列」弹窗人工批准/驳回
                                       ↓
                AntiMutexScheduler → RackArbiter → 观察 → 审批或执行 → 视觉验收
                                          ↓
-                              Gateway REST / 公告相机
-浏览器 ← EventSource ← 有界事件队列 ← 编排器 ← Gateway WS
-人工急停 → 冻结与锁定 → Gateway /estop（不等龙门锁）
+                              Gateway REST / 公告相机 (options.profile 透传)
+浏览器 ← WS /video/ws (MJPEG 兜底) ← VideoHub ← 上游相机流
+浏览器 ← EventSource ← EventHub (含 close() 优雅退出) ← 编排器 ← Gateway WS
+人工急停 → 冻结与锁定 + 强制回落 standby → Gateway /estop（不等龙门锁）
 ```
+
+### 大脑、可配置 LLM 与分层托管
+
+- **多协议 LLM 底座（`src/weaver/clients/llm.py`）**：纯 `httpx` 实现 `LLMRouter`，支持 `openai_compatible`、`anthropic`、`gemini`、`mock` 四种协议；按角色（`fast` / `vision` / `planner`）路由与回退，记录调用耗时/token 至 SQLite `llm_usage` 表。绝不绑定单一厂商或模型。
+- **三档运行模式（`POST /api/v1/racks/{rack_id}/mode`）**：
+  - `standby`（默认）：零自动控制写入。
+  - `cruise`：确定性多槽抗互斥调度、电源温控守护、告警受控复位。
+  - `autopilot`：开启大脑自主闭环，仍受确定性安全内核、单槽人工抢占让权（`human_yield_s`）与急停/告警强制回落 `standby` 约束。
+- **大脑模块（`src/weaver/brain/`）**：
+  - `models.py`：`MissionSpec`、`BrainDecision`、`DecisionKind`（含 `recommend_tune`）、`BrainProposal`、`VisionReview`。
+  - `observer.py`：聚合机柜状态快照供低频心跳与事件防抖后决策使用。
+  - `parser.py`：将自然语言指令解析为结构化 `MissionSpec` 或宏预览（旧 `MacroParser`/`RuleParser`/`POST /macros/parse` 已连根拔除）。
+  - `shadow.py`：`ShadowBrain` 统一管理影子决策、有界两步 `inspect_slot -> re-decide` 循环（`max_inspect_rounds=1`）以及 `autopilot` 下的 `recommend_tune` 冷却触发（`auto_tune_cooldown_s=600.0`）。
+  - `executor.py`：`BrainExecutor` 执行 Tier 0/1 动作与按需 `review_macro_step` / `inspect_slot`，并强制执行安全边界与人工让权检查。
+  - `tuner.py`：`ArenaTuner` + `src/weaver/clients/arena.py` 对接 `loom-arena`（`total_score` 为**风险分、越低越好**；轮询 `Desk.snapshot().phase`），对调度参数做硬区间夹紧、基线/候选对比与采集异常/风险分退化自动回滚。
+- **SQLite 增量表**：在原有 `racks`/`slots`/`events`/`macro_*`/`hitl_decisions` 基础上新增 `missions`、`brain_decisions`、`brain_proposals`、`tuning_experiments`、`llm_usage`。
+- **已连根拔除的旧接口与模块**：`POST /api/v1/macros/parse`、`GET S/telemetry-history`、`POST R/emergency-purge`、`UnarmedPurgeHook`、`src/weaver/clients/ark.py`、`src/weaver/loop/brain.py`、`src/weaver/vision/fallback.py`。
 
 ### 宏、审批与恢复
 
-注册表在 `macros/skills.py`。技能声明目标类型、卡带、Pydantic 参数模型及有序步骤生成函数。新增技能用 `registry.register` 注册。目录的 `parameters` 为参数 JSON Schema，解析和下发都会校验。当前使用确定性的 RuleParser，可在构造 MacroEngine 时注入实现 MacroParser 的 ArkClient 适配器。服务不会自行调用模型。
+注册表在 `macros/skills.py`。技能声明目标类型、卡带、Pydantic 参数模型及有序步骤生成函数。新增技能用 `registry.register` 注册。目录的 `parameters` 为参数 JSON Schema，下发时校验。自然语言解析统一走 `POST /api/v1/racks/{rack_id}/brain/parse`（由可配置 `LLMRouter` 驱动）。
 
 | 技能 | 档案与参数 | 执行和验收 |
 | --- | --- | --- |
@@ -34,24 +56,37 @@ Provider → 注册与心跳 → 在线目录 → 载体选择
 
 SQLite 启动用 IF NOT EXISTS 补充 macro_runs、macro_goals、macro_steps、hitl_decisions。主记录含完整 JSON，触发器在同一语句中同步目标、序号和审批记录。旧 slots 快照缺少字段时按默认值补齐。队列顺序按机柜持久化，同槽先到先服务。重启恢复排队和待审，APPROVED 重新转入待审，RUNNING 记为结果未知的 FAILED。旧库中没有挂载回执的魔法布档案回到只接受显式操作的默认档案。旧模拟任务恢复为 FAILED。
 
-### v2.1 接口速查
+### 接口速查（P1–P4）
 
 下表路径相对 `/api/v1`。R 表示 `/racks/{rack_id}`，S 表示 `R/slots/{slot_id}`，M 表示 `/macros/{run_id}`。
 
 | 方法和路径 | 数据或行为 |
 | --- | --- |
+| GET /brain/models | 返回已配置的脱敏模型目录、协议类型与能力声明（不含任何密钥） |
+| POST R/mode | `{"mode":"standby"\|"cruise"\|"autopilot"}`，切换机柜三档运行模式 |
+| GET R/brain/status | 大脑运行状态、让权计时、冷却时间与当前 Mission |
+| POST R/brain/parse | `{"text":"..."}`，经 `LLMRouter` 将自然语言解析为 Mission 或宏确认预览 |
+| POST R/brain/tick | 手动触发一次大脑决策评估（支持 `force`、`trigger`） |
+| GET R/brain/decisions | 查询最近决策日志（支持 `limit`、`seconds`） |
+| GET/POST R/missions、POST R/missions/{id}/stop | 查询、创建、停止全局 Mission |
+| GET R/brain/proposals、POST R/brain/proposals/{id}/approve\|reject | 查询、批准、驳回 Tier 2 高风险提案（并入顶栏「队列」弹窗） |
+| POST R/brain/slots/{slot_id}/inspect | 经 `RackArbiter` 仲裁的只读近拍与视觉分析 |
+| POST R/brain/macros/{run_id}/review | 对待审宏步骤执行按需 VLM 画面复核（建议性，不自动放行） |
+| GET R/brain/tuning/status、GET R/brain/tuning/experiments | 调优状态（是否注入 `arena_url`）与历史实验记录 |
+| POST R/brain/tuning/apply、POST R/brain/tuning/run | 硬边界内热调参数，或通过 `loom-arena` 发起基线/候选对比实验（失败/回归自动回滚） |
+| POST R/brain/tuning/experiments/{exp_id}/rollback | 手动回滚指定调优实验前的参数快照 |
+| WS R/video/ws | 实时视频流 WebSocket 多路复用通道（前端优先使用） |
+| GET R/sentry/stream.mjpg、GET S/stream.mjpg | 俯视哨兵与单机位手眼 MJPEG 流（代理上游流，无流时回退缓存帧） |
 | GET /macros/catalog | 可选 target_kind、cartridge_id、provider_id。查询指定在线布匹时合并其技能声明 |
-| POST /macros/parse | `{"text":"连击3次靶心"}`，可附档案，返回 skill 与 params |
 | POST S/macros | `{"skill":"target_burst","params":{"count":3},"execution_mode":"step_by_step"}`，202 返回宏 |
 | GET R/macros，GET M | 活动队列可选 slot_id。明细含全部步骤和审批。来源 macro_manual、scheduler_auto、manual_debug |
 | POST M/approve、M/replan、M/reject、M/cancel | 可附 `{"trace_id":"当前预览的 trace_id"}` |
 | PATCH M/mode，POST R/macros/reorder | 分别传 execution_mode、包含全部未结束显式宏 ID 的 run_ids 数组 |
 | PATCH S/profile | display_label、control_mode（patrol 或 macro）、default_execution_mode。也可更新普通档案的 target_kind 和 cartridge_id。魔法布只通过挂载接口切换 |
-| GET S/timeline，GET S/telemetry-history，GET R/swimlane | 分镜和遥测支持 limit，泳道支持 seconds，默认 300 秒 |
-| POST R/estop | `{"confirmed":true,"reason":"操作员手动急停"}`，仅转发 reason，通信或回执异常返回 502 并保持锁定 |
-| GET /system/capabilities，POST R/emergency-purge | UnarmedPurgeHook，armed=false，status=reserved，501 NOT_ARMED |
+| GET S/timeline，GET R/swimlane | 分镜支持 limit，泳道支持 seconds（含 `大脑决策` 行），默认 300 秒 |
+| POST R/estop | `{"confirmed":true,"reason":"操作员手动急停"}`，仅转发 reason，强制回落 standby，通信或回执异常返回 502 并保持锁定 |
 | POST R/pause、R/resume | 持久化机柜软暂停或恢复。暂停时禁止新动作、宏放行和巡检，仍接收遥测 |
-| POST R/auto-cruise | 请求体为 `{"enabled":true}` 或 `{"enabled":false}`。返回机柜快照。未就绪时开启返回 409，关闭始终允许 |
+| POST R/auto-cruise | 请求体为 `{"enabled":true}` 或 `{"enabled":false}`（与 `POST R/mode` 协同），返回机柜快照。未就绪时开启返回 409，关闭始终允许 |
 
 ### 魔法布 Provider v1
 

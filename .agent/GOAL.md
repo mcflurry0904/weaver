@@ -1,13 +1,15 @@
-# GOAL.md - Weaver Phase 2 多机调度与 :8790 Web 管理面
+# GOAL.md - Weaver 当前项目目标与状态
 
-在保持现有全部测试（含 Phase 1 与前半夜 98 条测试）100% 通过、零消耗外部 API/Colab 算力的前提下，交付完整的多机调度与本地管理面：
+## 已达成目标（P1–P4 + 对齐收口）
 
-1. **多槽位独立状态机与抗互斥调度**
-   - 落地 `SlotStateMachine`（单槽故障/漂移隔离，不拖垮整柜）、`RackArbiter`（按 `rack_id` 独享锁与 `CRITICAL > HIGH > NORMAL` 高优抢占）和 `AntiMutexScheduler`（8 槽位中控活跃子集 2~3 台、会话突发 2~4 步、跨槽位非均匀退避、超时新鲜度门禁）。
-2. **能源温控守护与硬件告警熔断**
-   - 落地 `PowerThermalGuard`（30% 启充 / 80% 停充滞回 + 错峰并发充电上限、超温 >=42°C 停充休眠 / <=36°C 恢复）和 `AlarmCircuitBreaker`（`hardware.alarm` / `409 RACK_ALARMED` 立即冻结队列 → 最多 2 次受控复位 → 失败则彻底熔断挂起）。
-3. **SQLite 持久化与 `:8790` FastAPI + 零构建单页 Web 控制台**
-   - 使用 `aiosqlite` 持久化槽位状态、调度事件、电源温控日志、告警记录与 `trace_id` 审计流。
-   - 新增 `weaver serve`，提供 `:8790` REST 管理接口 + 调试叠图 PNG 直出 + 零构建原生 HTML/CSS/JS 单页 Web 控制台（`GET /`，离线可用，不引入 Node/React/Vite）。
-4. **多槽位离线压测与真实 3D 联调验收**
-   - 完成 8 槽位完整 Mock E2E 压测与真实 `virtual-loom-3d` 无头多槽位验收，输出 `reports/multislot_summary.md` 与离线一键复验脚本 `scripts/verify_multislot.ps1`。
+Weaver 已在确定性安全内核（仲裁器、抗互斥调度器、FSM、电源温控、告警熔断、视觉标定与审批流）之上，完成全局大脑与收敛控制台的四个阶段改造：
+
+1. **P1（已完成）**：控制台整体减法、React 18 + Ant Design 5 + Vite 6 前端收敛（零 AI 味、零成功 toast、尽量零滚动条）、`VideoHub` + `WS /video/ws` 实时视频流、连根拔除旧遗留代码（`ark.py`、`brain.py`、`fallback.py`、`emergency_purge.py`、`MacroParser`/`RuleParser`、`telemetry-history`）、上线纯 `httpx` 多协议 `clients/llm.py`。
+2. **P2（已完成）**：影子大脑（只观测记录、零控制写入）、自然语言 Mission 解析与顶栏就地确认、多机泳道 `大脑决策` 行、`EventHub` + Uvicorn 优雅退出修复。
+3. **P3（已完成）**：开启 `autopilot` 分级托管（Tier 0/1/2 隔离）、高风险提案审批并入队列弹窗、单槽人工抢占让权、按需 `画面复核`、急停/告警强制回落 `standby`（已通过火山方舟与 Colab T4 双提供商真图实证）。
+4. **P4 与对齐收口（已完成）**：`clients/arena.py` 与 `brain/tuner.py` 闭环考场调优、Gateway `options.profile` 透传、硬边界自动夹紧与采集异常/风险分退化自动回滚、有界两步 `inspect_slot -> re-decide`、托管 `recommend_tune` 冷却触发、命令条长句回车直解析、全栈 `exam` 真栈验证通过。
+
+## 后续可选演进项（非阻塞）
+
+- 在真实 8 槽 `dev` 环境运行 ≥ 2 小时影子浸泡（`scripts/p2_shadow_soak.py`）并人工抽查决策质量。
+- 实体机柜硬件与更多 `magic-cloth` 视觉策略接入。
