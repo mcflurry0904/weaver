@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useState, useEffect, useRef } from "react";
+import { Component, useState, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
 import {
   App,
   Button,
@@ -48,6 +48,65 @@ import { QueueButton, QueueModal, Swimlane } from "./Queue";
 import { SentryView, Providers, SentryEntry, sentryRate } from "./Sentry";
 import { TuningModal } from "./Tuning";
 import "./style.css";
+
+function urlPort(url?: string | null): string {
+  if (!url) return "";
+  try {
+    return new URL(url).port;
+  } catch {
+    return "";
+  }
+}
+
+class ErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Cockpit render error:", error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          style={{
+            height: "100dvh",
+            display: "grid",
+            placeItems: "center",
+            padding: 24,
+            background: "#eff3f8",
+          }}
+        >
+          <div style={{ maxWidth: 460, width: "100%" }}>
+            <Alert
+              type="error"
+              showIcon
+              message="界面渲染异常"
+              description={this.state.error.message || "发生了未预期的界面错误"}
+              action={
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() => window.location.reload()}
+                >
+                  重新加载
+                </Button>
+              }
+            />
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function rackHealth(
   rack: Rack | undefined,
@@ -128,6 +187,7 @@ function Safety({
   const [modal, set] = useState("");
   const [reason, write] = useState("操作员手动急停");
   const [working, wait] = useState(false);
+  const [estopError, setEstopError] = useState("");
   const [updating, update] = useState(false);
   const [menuOpen, showMenu] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -161,12 +221,18 @@ function Safety({
   };
   const confirm = async () => {
     wait(true);
+    setEstopError("");
     const ok = await send(
       root + "/" + modal,
       stop ? { reason, confirmed: true } : { reset: true },
     );
     wait(false);
-    if (ok || stop) set("");
+    if (ok) {
+      setEstopError("");
+      set("");
+    } else if (stop) {
+      setEstopError("硬件急停请求未能送达，请检查连接后重试");
+    }
   };
   return (
     <div className="safety row">
@@ -207,7 +273,10 @@ function Safety({
           danger
           size="small"
           disabled={!live || rack.stopping || rack.breaker !== "CIRCUIT_OPEN"}
-          onClick={() => set("reset-breaker")}
+          onClick={() => {
+            setEstopError("");
+            set("reset-breaker");
+          }}
         >
           复位熔断
         </Button>
@@ -226,7 +295,10 @@ function Safety({
         type="primary"
         className="stop"
         icon={<StopFilled />}
-        onClick={() => set("estop")}
+        onClick={() => {
+          setEstopError("");
+          set("estop");
+        }}
       >
         硬件急停 E-STOP
       </Button>
@@ -271,7 +343,10 @@ function Safety({
         open={!!modal}
         centered
         maskClosable={false}
-        onCancel={() => set("")}
+        onCancel={() => {
+          setEstopError("");
+          set("");
+        }}
         confirmLoading={working}
         okButtonProps={{ danger: stop, disabled: stop && !reason.trim() }}
         onOk={confirm}
@@ -296,6 +371,14 @@ function Safety({
             aria-label="急停原因"
             value={reason}
             onChange={(e) => write(e.target.value)}
+          />
+        )}
+        {stop && estopError && (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginTop: 10 }}
+            message={estopError}
           />
         )}
       </Modal>
@@ -475,7 +558,7 @@ function Cockpit() {
   if (!live) unhealthy.push("SSE 重连中");
   if (!rack?.connected) unhealthy.push("网关离线");
   if (!sentry?.online) unhealthy.push("哨兵离线");
-  const gwPort = rack ? new URL(rack.gateway_url).port : "";
+  const gwPort = urlPort(rack?.gateway_url);
   const linkTip = `SSE ${live ? "已连接" : "重连中"} · Gateway ${gwPort ? ":" + gwPort : "—"} ${rack?.connected ? "在线" : "离线"} · 高空哨兵 ${sentryRate(sentry)}`;
 
   return (
@@ -707,7 +790,9 @@ createRoot(document.getElementById("root")!).render(
     }}
   >
     <App>
-      <Cockpit />
+      <ErrorBoundary>
+        <Cockpit />
+      </ErrorBoundary>
     </App>
   </ConfigProvider>,
 );

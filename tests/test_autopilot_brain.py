@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -371,6 +372,14 @@ async def test_executor_tier1_macro_charge_recalibrate_and_bounds(tmp_path: Path
             expires_ms=ts + 600_000,
             spec=MissionSpec(title="边界", slots=["phone_01"], duration_min=10),
         )
+        # Non-autopilot mode rejected at entry
+        ok, note_mode, _ = await rt.executor.execute_tier1(
+            ShadowDecisionItem(kind="recommend_pause", slot_id="phone_01", action="p", reason="r"),
+            mission,
+        )
+        assert ok is False and "托管" in note_mode
+        rt.set_run_mode("autopilot")
+
         # Out-of-bounds slot rejected
         ok, note, _ = await rt.executor.execute_tier1(
             ShadowDecisionItem(kind="recommend_pause", slot_id="phone_02", action="p", reason="r"),
@@ -622,5 +631,227 @@ async def test_executor_review_error_branches_and_inspect_with_overlay(tmp_path:
         insp = await rt.executor.inspect_slot("phone_01", rt.llm)
         assert insp.vision_used is True
         assert insp.frame_source == "latest_overlay"
+    finally:
+        await rt.store.close()
+
+
+async def test_shadow_mode_switch_toctou_degrades_to_shadow(tmp_path: Path) -> None:
+    """WB-H1: 切回 standby 后，in-flight LLM 返回的决策不得执行或建提案。"""
+    rt = _make_rt(tmp_path, _llm_cfg())
+    rt.cfg.arena_url = "http://127.0.0.1:8791"
+    rt.set_run_mode("autopilot")
+
+    def handler(_alias: str, _model: Any, _req: LLMRequest) -> LLMResponse:
+        # 模拟 LLM 等待期间操作员退出托管模式
+        rt.set_run_mode("standby")
+        return LLMResponse(
+            parsed_json={
+                "summary": "切模式竞态测试",
+                "decisions": [
+                    {
+                        "kind": "recommend_pause",
+                        "slot_id": "phone_01",
+                        "action": "暂停 phone_01",
+                        "reason": "test",
+                    },
+                    {
+                        "kind": "propose_resume_slot",
+                        "slot_id": "phone_02",
+                        "action": "恢复 phone_02",
+                        "reason": "test",
+                    },
+                    {
+                        "kind": "recommend_tune",
+                        "slot_id": None,
+                        "action": "调优",
+                        "reason": "test",
+                        "params": {"patch": {"burst_min": 3}},
+                    },
+                ],
+            }
+        )
+
+    rt.llm.mock_handler = handler
+    await rt.store.open()
+    try:
+        out = await rt.brain.evaluate_once(trigger="toctou", force=True)
+        assert out["mode"] == "shadow"
+        assert out["actions_taken"] == 0
+        assert rt.slots["phone_01"].data.paused is False
+        assert rt.brain.pending_proposals == {}
+        assert rt.brain._tune_task is None
+        assert all(d["shadow"] is True for d in out["decisions"])
+        assert all(d["data"].get("skipped_reason") == "mode_changed" for d in out["decisions"])
+    finally:
+        await rt.store.close()
+
+
+async def test_hardware_alarm_and_manual_estop_clear_cruise_and_autopilot(tmp_path: Path) -> None:
+    """WB-H2: 外部手动急停事件与 alarm() 必须清理 run_mode 与 auto_cruise_enabled。"""
+    from weaver.clients.gateway import Alarm, Event, GatewayError
+
+    rt = _make_rt(tmp_path, _llm_cfg())
+    events: list[tuple[str, str | None, dict[str, Any]]] = []
+    rt.hub.hooks.append(lambda kind, slot, data: events.append((kind, slot, data)))
+    await rt.store.open()
+    try:
+        # 1. 外部手动急停事件强制退出巡航/托管并广播 brain.updated
+        rt.set_auto_cruise(True)
+        assert rt.auto_cruise_enabled is True and rt.run_mode == "cruise"
+        events.clear()
+        await rt._event(
+            Event(
+                rack_id=rt.rack,
+                type="hardware.alarm",
+                trace_id="tr_manual_1",
+                payload={"source": "manual", "reason": "panel_estop"},
+                event_id="ev_1",
+                ts_ms=1000,
+            )
+        )
+        assert rt.run_mode == "standby"
+        assert rt.auto_cruise_enabled is False
+        assert rt.breaker.state == "CIRCUIT_OPEN"
+        assert any(k == "brain.updated" for k, _, _ in events)
+
+        # 2. autopilot 下触发 alarm() 回落 standby 且保持 auto_cruise_enabled=False
+        rt.breaker.state = rt.breaker.state.CLOSED
+        rt.arb.freeze(False)
+        rt.gw.rearm()
+        rt.set_run_mode("autopilot")
+        rt.alarm(Alarm("RACK_ALARMED", "tr_auto_1", "fault"))
+        assert rt.run_mode == "standby"
+        assert rt.auto_cruise_enabled is False
+        recovered = await rt.breaker.recover(can_recover=lambda: rt.auto_cruise_enabled)
+        assert recovered is False
+        assert rt.breaker.state == "CIRCUIT_OPEN"
+
+        # 3. cruise 下自动复位失败进入 CIRCUIT_OPEN 时，必须清理 auto_cruise_enabled 并回落 standby
+        rt.breaker.state = rt.breaker.state.CLOSED
+        rt.arb.freeze(False)
+        rt.gw.rearm()
+        rt.set_auto_cruise(True)
+        assert rt.auto_cruise_enabled is True and rt.run_mode == "cruise"
+        rt.cfg.circuit_breaker.backoff_ms = 1
+        rt.alarm(Alarm("RACK_ALARMED", "tr_auto_2", "fault"))
+        assert rt.run_mode == "cruise" and rt.auto_cruise_enabled is True
+
+        async def fail_reset(*_a: Any, **_kw: Any) -> dict[str, Any]:
+            raise GatewayError("RESET_FAILED", "tr_auto_2", "reset failed")
+
+        rt.gw.reset = fail_reset  # type: ignore[method-assign]
+        rec_task = asyncio.create_task(rt._recovery())
+        try:
+            async with asyncio.timeout(2):
+                while rt.breaker.state != rt.breaker.state.CIRCUIT_OPEN or rt.auto_cruise_enabled:
+                    await asyncio.sleep(0.01)
+            assert rt.run_mode == "standby"
+            assert rt.auto_cruise_enabled is False
+        finally:
+            rec_task.cancel()
+            try:
+                await rec_task
+            except asyncio.CancelledError:
+                pass
+    finally:
+        await rt.store.close()
+
+
+async def test_proposal_mount_unmount_shares_switch_semantics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """WB-M3: 提案挂载/卸载共享冻结检查、Rejected 不暂停、清理 pending/watcher/FSM。"""
+    from types import SimpleNamespace
+
+    from weaver.cloths import proxy
+    from weaver.cloths.models import Cloth, ProviderRegistration
+    from weaver.scheduler.arbiter import Work
+
+    rt = _make_rt(tmp_path, _llm_cfg())
+    rt.cloths.register(
+        ProviderRegistration(
+            provider_id="mc_shared",
+            name="MC",
+            base_url="http://127.0.0.1:9999",
+            ttl_sec=30,
+            slot_bindings=["phone_01"],
+            cloths=[Cloth(cloth_id="demo", label="Demo", routes=["r1"], default_route="r1", skills=[])],
+        )
+    )
+    await rt.store.open()
+    try:
+        # 1. 机柜冻结时拒绝 mount_cloth / unmount_cloth
+        rt.arb.freeze(True)
+        with pytest.raises(RuntimeError, match="冻结"):
+            await rt.executor.execute_proposal(
+                {
+                    "kind": "mount_cloth",
+                    "slot_id": "phone_01",
+                    "data": {"provider_id": "mc_shared", "cloth_id": "demo", "route": "r1"},
+                }
+            )
+        rt.slots["phone_01"].data.target_kind = "magic_cloth"
+        with pytest.raises(RuntimeError, match="冻结"):
+            await rt.executor.execute_proposal(
+                {"kind": "unmount_cloth", "slot_id": "phone_01", "data": {}}
+            )
+        rt.slots["phone_01"].data.target_kind = "web_mock"
+        rt.arb.freeze(False)
+
+        # 2. proxy.Rejected (422) 不得暂停机位
+        async def reject_mount(_p: Any, _s: str, _c: Any) -> Any:
+            raise proxy.Rejected("参数被拒绝")
+
+        monkeypatch.setattr(proxy, "mount", reject_mount)
+        with pytest.raises(proxy.Rejected):
+            await rt.executor.execute_proposal(
+                {
+                    "kind": "mount_cloth",
+                    "slot_id": "phone_01",
+                    "data": {"provider_id": "mc_shared", "cloth_id": "demo", "route": "r1"},
+                }
+            )
+        assert rt.slots["phone_01"].data.paused is False
+
+        # 3. 成功挂载与卸载必须清理 pending / watcher / fsm.active
+        async def ok_mount(_p: Any, slot_id: str, choice: Any) -> Any:
+            return SimpleNamespace(
+                slot_id=slot_id,
+                cloth_id=choice.cloth_id,
+                route=choice.route or "r1",
+                seed=0,
+                params={},
+                backend="mock",
+            )
+
+        async def ok_unmount(_p: Any, _s: str) -> bool:
+            return True
+
+        monkeypatch.setattr(proxy, "mount", ok_mount)
+        monkeypatch.setattr(proxy, "unmount", ok_unmount)
+
+        rt.pending["phone_01"] = Work("phone_01")
+        rt.watcher.scores["phone_01"] = [0.9]
+        rt.slots["phone_01"].active = True
+        await rt.executor.execute_proposal(
+            {
+                "kind": "mount_cloth",
+                "slot_id": "phone_01",
+                "data": {"provider_id": "mc_shared", "cloth_id": "demo", "route": "r1"},
+            }
+        )
+        assert "phone_01" not in rt.pending
+        assert "phone_01" not in rt.watcher.scores
+        assert rt.slots["phone_01"].active is False
+
+        rt.pending["phone_01"] = Work("phone_01")
+        rt.watcher.scores["phone_01"] = [0.8]
+        rt.slots["phone_01"].active = True
+        await rt.executor.execute_proposal(
+            {"kind": "unmount_cloth", "slot_id": "phone_01", "data": {}}
+        )
+        assert "phone_01" not in rt.pending
+        assert "phone_01" not in rt.watcher.scores
+        assert rt.slots["phone_01"].active is False
     finally:
         await rt.store.close()

@@ -163,6 +163,7 @@ class MultiSlotOrchestrator:
 
     async def close(self) -> None:
         self.hub.close()
+        await self.brain.close()
         await self.video.close()
         for t in (*self.tasks, *self._bg_tasks):
             t.cancel()
@@ -199,6 +200,7 @@ class MultiSlotOrchestrator:
                 or self.busy(key)
             ):
                 continue
+            self.switching.add(key)
             try:
                 choice = MountChoice(
                     provider_id=provider_id,
@@ -208,13 +210,21 @@ class MultiSlotOrchestrator:
                     params=slot.cloth_params,
                 )
                 receipt = await proxy.mount(provider, key, choice)
-                if slot.cloth_backend != receipt.backend:
-                    slot.cloth_backend = receipt.backend
-                    await self.store.save_slot(self.rack, slot)
-                    self.slot_event(key)
-                reconciled = True
+                current_slot = fsm.data
+                if (
+                    current_slot.target_kind == "magic_cloth"
+                    and current_slot.cloth_provider_id == provider_id
+                ):
+                    if current_slot.cloth_backend != receipt.backend:
+                        current_slot.cloth_backend = receipt.backend
+                        await self.store.save_slot(self.rack, current_slot)
+                        self.slot_event(key)
+                    reconciled = True
             except (httpx.HTTPError, proxy.Rejected, ValueError) as exc:
                 logger.warning("reconcile %s on %s failed: %s", provider_id, key, exc)
+            finally:
+                self.switching.discard(key)
+                self.arb.changed.set()
         if reconciled:
             self.invalidate_surveys()
 
@@ -461,7 +471,9 @@ class MultiSlotOrchestrator:
     def alarm(self, exc: Alarm) -> None:
         if exc.code == "WS_LOST" or self.breaker.state == CircuitState.CIRCUIT_OPEN:
             return
-        self.run_mode = "standby"
+        if self.run_mode != "cruise":
+            self.run_mode = "standby"
+            self.set_auto_cruise(False, keep_mode=True)
         self.invalidate_surveys()
         self.breaker.freeze(exc)
         self.hub.emit("alarm.triggered", None, dict(trace_id=exc.trace_id, reason=str(exc)))
@@ -473,7 +485,12 @@ class MultiSlotOrchestrator:
         while True:
             await self.reset_needed.wait()
             self.reset_needed.clear()
-            await self.breaker.recover(can_recover=lambda: self.auto_cruise_enabled)
+            recovered = await self.breaker.recover(
+                can_recover=lambda: self.auto_cruise_enabled
+            )
+            if not recovered and self.breaker.state == CircuitState.CIRCUIT_OPEN:
+                self.set_auto_cruise(False, keep_mode=False)
+                self.hub.emit("brain.updated", None, self.brain.summary())
             self.broadcast()
             if not self.connected:
                 self.arb.freeze()
@@ -729,15 +746,18 @@ class MultiSlotOrchestrator:
             )
             return
         if event.type == "hardware.alarm" and event.payload.get("source") == "manual":
+            self.run_mode = "standby"
+            self.invalidate_surveys()
             self.breaker.freeze(Alarm(event.type, event.trace_id, str(event.payload)))
             self.breaker.state = CircuitState.CIRCUIT_OPEN
-            self.invalidate_surveys()
+            self.set_auto_cruise(False, keep_mode=True)
             if (
                 not self.gw.alarm
                 or self.gw.alarm.code != "E_STOP"
                 or self.gw.alarm.trace_id != event.trace_id
             ):
                 self.hub.emit("alarm.triggered", None, event.payload)
+            self.hub.emit("brain.updated", None, self.brain.summary())
             self.broadcast()
             await self.breaker.persist()
         elif event.type == "hardware.alarm":

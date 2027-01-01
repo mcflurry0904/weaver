@@ -1,6 +1,6 @@
-# Run from a prepared Windows checkout. Only processes started here are stopped.
+﻿# Run from a prepared Windows checkout. Only processes started here are stopped.
 param([switch]$Headless, [ValidateRange(1,1000)][int]$Count=1,
-      [ValidateSet("target","drift","feed","all","phase2","brain")][string]$Scenario="target",
+      [ValidateSet("target","drift","feed","all","phase2")][string]$Scenario="target",
       [string]$Slot="phone_01", [ValidateSet("normal","feed","popup","drift","all")][string]$Case="all")
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -14,6 +14,11 @@ $started=@()
 $previous=$env:PYTHONDONTWRITEBYTECODE
 $previousGateway=$env:LOOM_GATEWAY_URL
 $previousPort=$env:WEAVER_API_PORT
+$previousNoProxy=$env:NO_PROXY
+$script:proxyBypass=@{}
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    $script:proxyBypass["NoProxy"]=$true
+}
 function Start-LoomService($file,$arguments,$name,$directory) {
     $p=Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $directory -PassThru -WindowStyle Hidden -RedirectStandardError "$log/$name.err" -RedirectStandardOutput "$log/$name.log"
     $script:started=@($p)+$script:started
@@ -23,7 +28,7 @@ function Wait-LoomService($process,$url) {
     foreach ($index in 1..60) {
         if ($process.HasExited) { throw "Service exited. Check $log" }
         try {
-            if ((Invoke-RestMethod $url -TimeoutSec 2).status -eq "ok") {return}
+            if ((Invoke-RestMethod $url -TimeoutSec 2 @script:proxyBypass).status -eq "ok") {return}
         } catch { Start-Sleep -Milliseconds 500 }
     }
     throw "Timeout waiting for $url. Check $log"
@@ -34,7 +39,7 @@ try {
     # 本脚本只操作本次启动的本地服务，不继承工作区里其他机柜的地址。
     $env:LOOM_GATEWAY_URL="http://127.0.0.1:8760"
     $env:WEAVER_API_PORT="8790"
-    if ($Scenario -eq "brain" -and !$Headless) {throw "请添加 -Headless"}
+    $env:NO_PROXY="127.0.0.1,localhost"
     $ports=@(8760,8761,8770)
     $stageArgs="serve --config ../config/virtual_rack.yaml"
     if ($Scenario -eq "phase2") {
@@ -56,20 +61,18 @@ try {
     if ($Headless) {
         $chrome=(Resolve-Path "$env:ProgramFiles/Google/Chrome/Application/chrome.exe").Path
         $profile="$root/artifacts/renderer-profile"
-        if ($Scenario -eq "brain") {$profile="$log/renderer"}
         $browserArgs=@("--headless=new","--window-size=480,320","--no-first-run","--no-default-browser-check","--disable-background-networking","--user-data-dir=`"$profile`"")
-        if ($Scenario -eq "brain") {$browserArgs+="--remote-debugging-port=0"}
         $browserArgs+=@("--disable-extensions","--disable-sync","--disable-component-update")
         $renderer=Start-LoomService $chrome ($browserArgs+@($url)) "renderer" $root
         if ($Scenario -ne "phase2" -and !$renderer.HasExited) {$renderer.PriorityClass="BelowNormal"}
     } else {
         Start-Process $url
     }
-    $cameras=(Invoke-RestMethod "http://127.0.0.1:8760/api/v1/racks/rack_01/cameras").cameras
+    $cameras=(Invoke-RestMethod "http://127.0.0.1:8760/api/v1/racks/rack_01/cameras" @script:proxyBypass).cameras
     foreach ($cam in $cameras) {
         $ready=$false
         foreach ($i in 1..60) {
-            $frame=Invoke-WebRequest $cam.snapshot_url -UseBasicParsing -TimeoutSec 3
+            $frame=Invoke-WebRequest $cam.snapshot_url -UseBasicParsing -TimeoutSec 3 @script:proxyBypass
             if ($frame.Headers['X-Loom-Frame-Placeholder'] -notcontains '1') {$ready=$true; break}
             Start-Sleep -Milliseconds 500
         }
@@ -81,8 +84,6 @@ try {
         $weaver=(Resolve-Path "$root/.venv/Scripts/weaver.exe").Path
         $null=Start-LoomService $weaver "serve --autostart --config `"$log/matrix.yaml`" --db `"$log/weaver.db`"" "weaver" $root
         & $python scripts/acceptance_phase2.py verify $log.FullName
-    } elseif ($Scenario -eq "brain") {
-        & $python scripts/brain_cases.py $log.FullName $Case
     } else {
         & $python scripts/acceptance.py $Scenario.ToLowerInvariant() $log.FullName $Slot $Count
     }
@@ -94,5 +95,6 @@ try {
     $env:PYTHONDONTWRITEBYTECODE=$previous
     $env:LOOM_GATEWAY_URL=$previousGateway
     $env:WEAVER_API_PORT=$previousPort
+    $env:NO_PROXY=$previousNoProxy
     Pop-Location
 }

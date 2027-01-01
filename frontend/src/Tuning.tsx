@@ -28,7 +28,18 @@ export function TuningModal({
   tuningSeq: number;
 }) {
   const [list, setList] = useState<TuningExperiment[]>([]);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const send = useCommand();
+
+  const handleRollback = async (expId: string) => {
+    if (rollingBackId !== null) return;
+    setRollingBackId(expId);
+    try {
+      await send(`${root}/brain/tuning/experiments/${expId}/rollback`, {});
+    } finally {
+      setRollingBackId(null);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -100,12 +111,9 @@ export function TuningModal({
                 size="small"
                 icon={<RollbackOutlined />}
                 data-testid="tuning-rollback-btn"
-                onClick={() =>
-                  void send(
-                    `${root}/brain/tuning/experiments/${exp.exp_id}/rollback`,
-                    {},
-                  )
-                }
+                loading={rollingBackId === exp.exp_id}
+                disabled={rollingBackId !== null}
+                onClick={() => void handleRollback(exp.exp_id)}
               >
                 回滚
               </Button>

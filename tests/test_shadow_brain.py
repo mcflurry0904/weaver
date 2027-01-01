@@ -188,6 +188,47 @@ async def test_parser_macro_mission_and_errors(tmp_path: Path) -> None:
         await rt.store.close()
 
 
+async def test_parser_execution_mode_alignment_and_legacy_aliases(tmp_path: Path) -> None:
+    """WB-H3: schema 与 _validate_macro 对齐 ExecutionMode 枚举并兼容旧别名。"""
+    from weaver.brain.parser import _PARSE_SCHEMA
+
+    enum_vals = _PARSE_SCHEMA["properties"]["macro"]["properties"]["execution_mode"]["enum"]
+    assert enum_vals == ["step_by_step", "hitl_assisted", "autonomous"]
+
+    rt = _make_orch(tmp_path, _mock_llm_config())
+    await rt.store.open()
+    try:
+        router = LLMRouter(_mock_llm_config(), store=rt.store, rack_id=rt.rack)
+        parser = CommandParser(rt.observer, router)
+        avail = next(item["skill"] for item in rt.observer.catalog() if item.get("available", True))
+
+        cases = [
+            ("step_by_step", "step_by_step"),
+            ("hitl_assisted", "hitl_assisted"),
+            ("autonomous", "autonomous"),
+            ("step_approve", "step_by_step"),
+            ("preview_approve", "hitl_assisted"),
+            ("unknown_mode", None),
+        ]
+        for raw_mode, expected_mode in cases:
+            router.mock_handler = lambda _a, _m, _r, rm=raw_mode: LLMResponse(
+                parsed_json={
+                    "kind": "macro",
+                    "macro": {
+                        "slot_id": "phone_01",
+                        "skill": avail,
+                        "params": {},
+                        "execution_mode": rm,
+                    },
+                }
+            )
+            res = await parser.parse("测试模式映射", default_slot_id="phone_01")
+            assert res.macro is not None
+            assert res.macro.execution_mode == expected_mode
+    finally:
+        await rt.store.close()
+
+
 async def test_shadow_tick_debounce_skip_and_degradation(tmp_path: Path) -> None:
     calls = 0
     should_fail = False

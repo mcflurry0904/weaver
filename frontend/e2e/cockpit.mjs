@@ -135,10 +135,13 @@ const assertNoScrollbars = async (tag) => {
     });
     const targets = {
       doc: document.documentElement,
+      header: document.querySelector("header"),
       radar: document.querySelector(".radar"),
       slots: document.querySelector(".slots"),
       main: document.querySelector("main"),
+      metrics: document.querySelector(".metrics"),
       tools: document.querySelector(".tools"),
+      footer: document.querySelector("footer"),
     };
     const report = {};
     for (const [k, el] of Object.entries(targets)) {
@@ -259,6 +262,11 @@ try {
   await id("sentry-slot-phone_01").click();
   await detail.getByText("进入单机位").waitFor();
   await assertNoScrollbars("1600x980 panorama");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(150);
+  await assertNoScrollbars("1440x900 panorama");
+  await page.setViewportSize(viewport);
+  await page.waitForTimeout(100);
   await assertCleanUI();
   await shot("03_sentry_panorama");
   assert(events.includes("sentry.updated"));
@@ -382,6 +390,11 @@ try {
   assert.equal(missionRes.status, "ACTIVE");
   await id("mission-pill").waitFor();
   await assertNoScrollbars("1600x980 mission active");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(150);
+  await assertNoScrollbars("1440x900 mission active");
+  await page.setViewportSize(viewport);
+  await page.waitForTimeout(100);
   await assertCleanUI();
   await shot("02_mission_active");
 
@@ -488,6 +501,12 @@ try {
   const ack = await action(btn("确认硬件急停"), root + "/estop");
   assert.equal(ack.breaker, "CIRCUIT_OPEN");
   assert.equal(ack.run_mode, "standby");
+  await btn("复位熔断").waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(150);
+  await assertNoScrollbars("1440x900 breaker open");
+  await page.setViewportSize(viewport);
+  await page.waitForTimeout(100);
   await btn("复位熔断").click();
   await action(btn("确认复位并解除"), root + "/reset-breaker");
   await page.getByRole("dialog").waitFor({ state: "hidden" });

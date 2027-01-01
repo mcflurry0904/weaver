@@ -4,8 +4,6 @@ import base64
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
-import httpx
-
 from ..clients.camera import now_ms
 from ..clients.llm import (
     ImagePart,
@@ -14,8 +12,8 @@ from ..clients.llm import (
     LLMRequest,
     LLMRouter,
 )
-from ..cloths import proxy
 from ..cloths.models import MountChoice
+from ..cloths.switch import mount_magic_cloth, unmount_magic_cloth
 from ..macros.engine import Conflict
 from ..macros.models import MacroGoal
 from ..models import PowerControlMode
@@ -219,6 +217,8 @@ class BrainExecutor:
     ) -> tuple[bool, str, dict[str, Any]]:
         """执行低风险 Tier 1 动作，严格遵守机柜就绪态、Mission 边界与硬件保护。"""
         rt = self._rt
+        if getattr(rt, "run_mode", "standby") != "autopilot":
+            return False, "已退出托管模式", {}
         if not rt.ready or rt.breaker.paused or rt.gw.stopped.is_set():
             return False, "机柜未就绪或已暂停", {}
         slot_id = item.slot_id
@@ -331,14 +331,9 @@ class BrainExecutor:
             return {"slot_id": slot_id, "paused": False}
 
         if kind == "mount_cloth":
-            if rt.busy(slot_id):
-                raise RuntimeError("机位忙，无法挂载魔法布")
             provider_id = str(data.get("provider_id") or "")
             cloth_id = str(data.get("cloth_id") or "")
             route = data.get("route")
-            provider = rt.cloths.get(provider_id)
-            if provider is None:
-                raise ValueError(f"魔法布服务未在线: {provider_id}")
             raw_params = data.get("params")
             params: dict[str, str] = (
                 {str(k): str(v) for k, v in raw_params.items()}
@@ -352,49 +347,21 @@ class BrainExecutor:
                 seed=int(data.get("seed") or 0),
                 params=params,
             )
-            rt.switching.add(slot_id)
-            try:
-                receipt = await proxy.mount(provider, slot_id, choice)
-            except (httpx.HTTPError, ValueError) as exc:
-                s.paused = True
-                await rt.store.save_slot(rt.rack, s)
-                rt.slot_event(slot_id)
-                raise RuntimeError(f"挂载未确认，已暂停机位: {exc}") from exc
-            finally:
-                rt.switching.discard(slot_id)
-                rt.arb.changed.set()
-            s.target_kind = "magic_cloth"
-            s.control_mode = "macro"
-            s.cloth_provider_id = provider.provider_id
-            s.cloth_backend = receipt.backend
-            s.cartridge_id = receipt.cloth_id
-            s.cloth_seed = receipt.seed
-            s.cloth_route = receipt.route
-            s.cloth_params = receipt.params
-            s.carrier_changed_ms = now_ms()
-            rt.invalidate_surveys()
-            await rt.store.save_slot(rt.rack, s)
-            rt.slot_event(slot_id)
-            return {"slot_id": slot_id, "cloth_id": receipt.cloth_id, "route": receipt.route}
+            updated = await mount_magic_cloth(rt, slot_id, choice)
+            return {
+                "slot_id": slot_id,
+                "cloth_id": updated.cartridge_id,
+                "route": updated.cloth_route,
+            }
 
         if kind == "unmount_cloth":
             if s.target_kind != "magic_cloth":
                 return {"slot_id": slot_id, "target_kind": s.target_kind}
-            if rt.busy(slot_id):
-                raise RuntimeError("机位忙，无法卸载魔法布")
-            provider = rt.cloths.get(s.cloth_provider_id or "")
-            confirmed = provider is not None and await proxy.unmount(provider, slot_id)
-            s.target_kind = "web_mock"
-            s.control_mode = "patrol"
-            s.cartridge_id = rt.cfg.scheduler.policies.get(slot_id, rt.cfg.policy)
-            s.cloth_provider_id = s.cloth_backend = s.cloth_seed = s.cloth_route = None
-            s.cloth_params = {}
-            s.carrier_changed_ms = now_ms()
-            if not confirmed:
-                s.paused = True
-            rt.invalidate_surveys()
-            await rt.store.save_slot(rt.rack, s)
-            rt.slot_event(slot_id)
-            return {"slot_id": slot_id, "target_kind": s.target_kind, "confirmed": confirmed}
+            updated, confirmed, _changed = await unmount_magic_cloth(rt, slot_id)
+            return {
+                "slot_id": slot_id,
+                "target_kind": updated.target_kind,
+                "confirmed": confirmed,
+            }
 
         raise ValueError(f"不支持的提案类型: {kind}")

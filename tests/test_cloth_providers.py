@@ -335,3 +335,48 @@ async def test_provider_hitl_uses_camera_and_gateway_only(cabinet, rack, monkeyp
         assert (await c.get("/api/v1/slots/" + slot.slot_id + "/latest-overlay.png")).content == (
             await c.get(step["overlay_url"])
         ).content
+
+
+async def test_reconcile_provider_protects_switching_and_rechecks_slot(admin, monkeypatch):
+    """WB-M2: reconcile_provider 挂载窗口必须占用 rt.switching 并在持久化前复核槽位归属。"""
+    c, rt = admin
+    await c.post(REGISTER, json=provider())
+    slot = rt.slots[SLOT].data
+    slot.target_kind = "magic_cloth"
+    slot.cloth_provider_id = ID
+    slot.cartridge_id = "training"
+    slot.cloth_route = "dot"
+    slot.cloth_seed = 571
+    slot.cloth_params = {"theme": "ink"}
+    slot.cloth_backend = "adb"
+
+    mount_started = asyncio.Event()
+    mount_release = asyncio.Event()
+
+    async def slow_mount(self, request):
+        if request.url.host == "cloth.test" and request.url.path.endswith("/mount"):
+            mount_started.set()
+            await mount_release.wait()
+            return httpx.Response(200, json=ack(backend="mock"))
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", slow_mount)
+
+    task = asyncio.create_task(rt.reconcile_provider(ID))
+    await asyncio.wait_for(mount_started.wait(), timeout=2.0)
+
+    # 挂载期间必须占用 rt.switching，阻断并发 unmount / mount
+    assert SLOT in rt.switching
+    assert rt.busy(SLOT) is True
+    assert (await c.delete(MOUNT)).status_code == 409
+
+    # 模拟在回包前槽位已切换为非本 provider 的 web_mock，reconcile 回包不得覆盖写入
+    slot.target_kind = "web_mock"
+    slot.cloth_provider_id = None
+    slot.cloth_backend = None
+    mount_release.set()
+    await task
+
+    assert SLOT not in rt.switching
+    assert slot.cloth_backend is None
+    assert rt.arb.changed.is_set()

@@ -10,6 +10,7 @@ from ..clients.llm import (
     LLMRequest,
     LLMRouter,
 )
+from ..models import ExecutionMode
 from .models import (
     MissionSpec,
     ParseMacroDraft,
@@ -18,6 +19,14 @@ from .models import (
     clean_ops_text,
 )
 from .observer import RackObserver
+
+_MODE_ALIASES: dict[str, ExecutionMode] = {
+    "step_by_step": "step_by_step",
+    "hitl_assisted": "hitl_assisted",
+    "autonomous": "autonomous",
+    "step_approve": "step_by_step",
+    "preview_approve": "hitl_assisted",
+}
 
 _PARSE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -32,7 +41,7 @@ _PARSE_SCHEMA: dict[str, Any] = {
                 "params": {"type": "object"},
                 "execution_mode": {
                     "type": "string",
-                    "enum": ["autonomous", "step_approve", "preview_approve"],
+                    "enum": ["step_by_step", "hitl_assisted", "autonomous"],
                 },
                 "summary": {"type": "string"},
             },
@@ -146,7 +155,7 @@ class CommandParser:
             params = {}
         mode_raw = raw_macro.get("execution_mode")
         execution_mode = (
-            mode_raw if mode_raw in ("autonomous", "step_approve", "preview_approve") else None
+            _MODE_ALIASES.get(str(mode_raw).strip()) if mode_raw is not None else None
         )
         summary = clean_ops_text(
             str(raw_macro.get("summary") or f"{slot_id} · {entry.get('label') or skill}"),

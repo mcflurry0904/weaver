@@ -22,6 +22,7 @@ import {
   cartridge,
   label,
   type MissionSpec,
+  type Mode,
   type ParseResult,
   type Slot,
   type Snapshot,
@@ -42,6 +43,7 @@ type Draft = {
   template: Template;
   slot: Slot;
   params: Record<string, string | number | boolean>;
+  executionMode?: Mode | null;
 };
 
 export function CommandBar({
@@ -93,6 +95,10 @@ export function CommandBar({
   ]);
 
   useEffect(() => {
+    setTemplates([]);
+  }, [slotQuery]);
+
+  useEffect(() => {
     if (!open || !slotQuery) return;
     let alive = true;
     request<Template[]>("/macros/catalog?" + slotQuery)
@@ -122,7 +128,11 @@ export function CommandBar({
   useEffect(() => {
     if (!open && !draft && !missionDraft && !parseError) return;
     const onDown = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) {
+      const target = e.target as Element | null;
+      if (
+        !wrapRef.current?.contains(target) &&
+        !target?.closest(".ant-select-dropdown")
+      ) {
         setOpen(false);
         setDraft(null);
         setMissionDraft(null);
@@ -325,13 +335,35 @@ export function CommandBar({
           setParseError("未找到目标机位");
           return;
         }
+        let catalog = target.slot_id === selected?.slot_id ? templates : [];
+        if (!catalog.length) {
+          const profile: Record<string, string> = {
+            target_kind: target.target_kind,
+            cartridge_id: target.cartridge_id,
+          };
+          if (target.cloth_provider_id)
+            profile.provider_id = target.cloth_provider_id;
+          try {
+            catalog = await request<Template[]>(
+              "/macros/catalog?" + new URLSearchParams(profile).toString(),
+            );
+            if (target.slot_id === selected?.slot_id) setTemplates(catalog);
+          } catch {
+            catalog = [];
+          }
+        }
         const tpl =
-          templates.find((t) => t.skill === res.macro!.skill) ?? {
+          catalog.find((t) => t.skill === res.macro!.skill) ?? {
             skill: res.macro.skill,
             label: res.macro.summary || res.macro.skill,
             parameters: { properties: {} },
           };
-        setDraft({ template: tpl, slot: target, params: res.macro.params });
+        setDraft({
+          template: tpl,
+          slot: target,
+          params: res.macro.params,
+          executionMode: res.macro.execution_mode ?? null,
+        });
       } else if (res.kind === "mission" && res.mission) {
         setMissionDraft(res.mission.spec);
       } else {
@@ -347,9 +379,15 @@ export function CommandBar({
   const confirmDraft = async () => {
     if (!draft || submitting) return;
     setSubmitting(true);
+    const payload: {
+      skill: string;
+      params: Record<string, string | number | boolean>;
+      execution_mode?: Mode;
+    } = { skill: draft.template.skill, params: draft.params };
+    if (draft.executionMode) payload.execution_mode = draft.executionMode;
     const res = await send(
       `${root}/slots/${draft.slot.slot_id}/macros`,
-      { skill: draft.template.skill, params: draft.params },
+      payload,
       "POST",
     );
     setSubmitting(false);
@@ -428,11 +466,13 @@ export function CommandBar({
             return;
           }
           if (draft && e.key === "Enter") {
+            if (e.nativeEvent.isComposing) return;
             e.preventDefault();
             void confirmDraft();
             return;
           }
           if (missionDraft && e.key === "Enter") {
+            if (e.nativeEvent.isComposing) return;
             e.preventDefault();
             void confirmMission();
             return;
@@ -476,8 +516,22 @@ export function CommandBar({
           role="region"
           aria-label="就地确认任务"
           onKeyDown={(e) => {
-            if (e.key === "Escape") setMissionDraft(null);
-            if (e.key === "Enter") void confirmMission();
+            if (e.key === "Escape") {
+              if (!(e.target as Element | null)?.closest(".ant-select")) {
+                setMissionDraft(null);
+              }
+              return;
+            }
+            if (e.key === "Enter") {
+              if (
+                e.nativeEvent.isComposing ||
+                (e.target as Element | null)?.closest(".ant-select")
+              ) {
+                return;
+              }
+              e.preventDefault();
+              void confirmMission();
+            }
           }}
         >
           <Tag color="geekblue" bordered={false}>
@@ -498,6 +552,7 @@ export function CommandBar({
             aria-label="目标槽位"
             maxTagCount={1}
             style={{ minWidth: 118, maxWidth: 150 }}
+            getPopupContainer={() => wrapRef.current ?? document.body}
             value={missionDraft.slots}
             options={state.slots.map((s) => ({
               value: s.slot_id,

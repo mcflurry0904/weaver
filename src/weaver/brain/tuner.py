@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -122,11 +124,40 @@ class TuningController:
     def __init__(self, rt: MultiSlotOrchestrator):
         self._rt = rt
         self._latest: dict[str, Any] | None = None
+        self._lock = asyncio.Lock()
 
     async def restore(self) -> None:
         rows = await self._rt.store.tuning_experiments(self._rt.rack, limit=1)
         if rows:
             self._latest = rows[0]
+
+    async def _latest_baseline_and_report(self) -> tuple[float | None, dict[str, Any]]:
+        rows = await self._rt.store.tuning_experiments(self._rt.rack, limit=30)
+        fallback_score: float | None = None
+        latest_report: dict[str, Any] = {}
+        for row in rows:
+            status = str(row.get("status") or "")
+            cand = row.get("candidate_score")
+            if fallback_score is None and status in ("KEPT", "APPLIED") and cand is not None:
+                fallback_score = float(cand)
+            if not latest_report:
+                raw_data = row.get("data")
+                data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+                rep = data.get("report_summary")
+                if isinstance(rep, dict) and (
+                    rep.get("total_score") is not None or rep.get("verdict")
+                ):
+                    latest_report = rep
+                elif cand is not None or data.get("verdict"):
+                    latest_report = {
+                        "total_score": cand,
+                        "verdict": data.get("verdict"),
+                        "weights": data.get("weights"),
+                        "layers": data.get("layers"),
+                    }
+            if fallback_score is not None and latest_report:
+                break
+        return fallback_score, latest_report
 
     def _arena(self) -> ArenaClient:
         url = self._rt.cfg.arena_url
@@ -199,32 +230,33 @@ class TuningController:
     async def apply_direct(
         self, patch: dict[str, Any], *, rationale: str = "手动热调优"
     ) -> dict[str, Any]:
-        before_cfg = self._rt.cfg.scheduler
-        next_cfg, applied, notes = clamp_scheduler_patch(before_cfg, patch)
-        self.apply_scheduler_config(next_cfg)
-        exp_id = f"tx_{uuid.uuid4().hex[:12]}"
-        data = {
-            "before": tunable_snapshot(before_cfg),
-            "after": tunable_snapshot(next_cfg),
-            "patch": applied,
-            "clamp_notes": notes,
-            "rationale": clean_ops_text(rationale, max_len=120, fallback="手动热调优"),
-        }
-        await self._rt.store.save_tuning_experiment(
-            self._rt.rack, exp_id, "APPLIED", None, None, None, data
-        )
-        record = {
-            "exp_id": exp_id,
-            "rack_id": self._rt.rack,
-            "status": "APPLIED",
-            "baseline_score": None,
-            "candidate_score": None,
-            "delta_score": None,
-            "data": data,
-        }
-        self._latest = record
-        self._rt.hub.emit("brain.tuning", None, {"tuning": self.status(), "experiment": record})
-        return record
+        async with self._lock:
+            before_cfg = self._rt.cfg.scheduler
+            next_cfg, applied, notes = clamp_scheduler_patch(before_cfg, patch)
+            self.apply_scheduler_config(next_cfg)
+            exp_id = f"tx_{uuid.uuid4().hex[:12]}"
+            data = {
+                "before": tunable_snapshot(before_cfg),
+                "after": tunable_snapshot(next_cfg),
+                "patch": applied,
+                "clamp_notes": notes,
+                "rationale": clean_ops_text(rationale, max_len=120, fallback="手动热调优"),
+            }
+            await self._rt.store.save_tuning_experiment(
+                self._rt.rack, exp_id, "APPLIED", None, None, None, data
+            )
+            record = {
+                "exp_id": exp_id,
+                "rack_id": self._rt.rack,
+                "status": "APPLIED",
+                "baseline_score": None,
+                "candidate_score": None,
+                "delta_score": None,
+                "data": data,
+            }
+            self._latest = record
+            self._rt.hub.emit("brain.tuning", None, {"tuning": self.status(), "experiment": record})
+            return record
 
     async def run_experiment(
         self,
@@ -237,121 +269,151 @@ class TuningController:
         max_arena_score: float | None = None,
         rationale: str = "",
     ) -> dict[str, Any]:
-        arena = self._arena()
-        before_cfg = self._rt.cfg.scheduler
-        lib = await arena.library()
-        base_id = baseline_run_id or str(lib.get("default") or "")
-        if not base_id:
-            raise ValueError("考场缺少默认基线参考卷")
+        async with self._lock:
+            arena = self._arena()
+            before_cfg = self._rt.cfg.scheduler
+            lib = await arena.library()
+            base_id = baseline_run_id or str(lib.get("default") or "")
+            if not base_id:
+                raise ValueError("考场缺少默认基线参考卷")
 
-        base_report: dict[str, Any] = {}
-        if baseline_score is None and candidate_run_id:
-            base_report = {}
-        raw_patch = patch
-        why = rationale
-        if raw_patch is None:
-            if not base_report and candidate_run_id:
-                base_report = await arena.report_json(candidate_run_id, base_id)
-            raw_patch, why = await self.propose_patch(base_report, before_cfg)
+            fallback_baseline, latest_report = await self._latest_baseline_and_report()
+            effective_baseline = (
+                float(baseline_score) if baseline_score is not None else fallback_baseline
+            )
 
-        next_cfg, applied, notes = clamp_scheduler_patch(before_cfg, raw_patch or {})
-        self.apply_scheduler_config(next_cfg)
-
-        cand_id = candidate_run_id
-        if not cand_id:
-            try:
-                job = await arena.start_capture(
-                    baseline=base_id,
-                    duration_s=duration_s,
-                    weaver_port=self._rt.cfg.api.port,
-                    name=f"weaver_tune_{uuid.uuid4().hex[:6]}",
+            raw_patch = patch
+            why = rationale
+            if raw_patch is None:
+                base_report = (
+                    await arena.report_json(candidate_run_id, base_id)
+                    if candidate_run_id
+                    else latest_report
                 )
-                job_id = str(job.get("id") or "")
-                finished = await arena.wait_job(job_id, timeout_s=max(30.0, duration_s + 45.0))
-                cand_id = str(finished.get("candidate") or "")
-            except Exception as exc:
-                self.apply_scheduler_config(before_cfg)
-                detail = ""
-                if isinstance(exc, httpx.HTTPStatusError):
+                raw_patch, why = await self.propose_patch(base_report, before_cfg)
+
+            next_cfg, applied, notes = clamp_scheduler_patch(before_cfg, raw_patch or {})
+            self.apply_scheduler_config(next_cfg)
+
+            job_id = ""
+            cand_id = candidate_run_id
+            try:
+                if not cand_id:
                     try:
-                        detail = str(exc.response.json().get("detail") or "")
-                    except Exception:
-                        detail = exc.response.text[:160]
-                raise RuntimeError(
-                    f"考场采集失败: {detail or exc}"
-                ) from exc
-            if not cand_id:
+                        job = await arena.start_capture(
+                            baseline=base_id,
+                            duration_s=duration_s,
+                            weaver_port=self._rt.cfg.api.port,
+                            name=f"weaver_tune_{uuid.uuid4().hex[:6]}",
+                        )
+                        job_id = str(job.get("id") or "")
+                        finished = await arena.wait_job(
+                            job_id, timeout_s=max(30.0, duration_s + 45.0)
+                        )
+                        cand_id = str(finished.get("candidate") or "")
+                    except (TimeoutError, asyncio.CancelledError):
+                        if job_id:
+                            with suppress(BaseException):
+                                await arena.stop_job(job_id)
+                        raise
+                    except Exception as exc:
+                        detail = ""
+                        if isinstance(exc, httpx.HTTPStatusError):
+                            try:
+                                detail = str(exc.response.json().get("detail") or "")
+                            except Exception:
+                                detail = exc.response.text[:160]
+                        raise RuntimeError(f"考场采集失败: {detail or exc}") from exc
+                    if not cand_id:
+                        raise RuntimeError("考场采集未生成候选卷")
+
+                report = await arena.report_json(cand_id, base_id)
+                cand_score_raw = report.get("total_score")
+                cand_score = float(cand_score_raw) if cand_score_raw is not None else None
+                verdict = str(report.get("verdict") or "")
+                delta = (
+                    round(cand_score - effective_baseline, 3)
+                    if cand_score is not None and effective_baseline is not None
+                    else None
+                )
+
+                keep = (
+                    cand_score is not None
+                    and effective_baseline is not None
+                    and cand_score <= effective_baseline
+                    and (max_arena_score is None or cand_score <= max_arena_score)
+                    and verdict != "HIGH_RISK"
+                )
+                status = "KEPT" if keep else "ROLLED_BACK"
+                if not keep:
+                    self.apply_scheduler_config(before_cfg)
+
+                default_why = (
+                    "缺少基线对照分，已回滚"
+                    if effective_baseline is None
+                    else ("风险分改善，已保留" if keep else "风险分未改善，已回滚")
+                )
+                exp_id = f"tx_{uuid.uuid4().hex[:12]}"
+                report_summary = {
+                    "total_score": cand_score,
+                    "verdict": verdict,
+                    "weights": report.get("weights"),
+                    "layers": report.get("layers"),
+                }
+                data = {
+                    "baseline_run_id": base_id,
+                    "candidate_run_id": cand_id,
+                    "verdict": verdict,
+                    "report_summary": report_summary,
+                    "before": tunable_snapshot(before_cfg),
+                    "after": tunable_snapshot(next_cfg),
+                    "patch": applied,
+                    "clamp_notes": notes,
+                    "rationale": clean_ops_text(why or default_why, max_len=120),
+                    "max_arena_score": max_arena_score,
+                }
+                await self._rt.store.save_tuning_experiment(
+                    self._rt.rack, exp_id, status, effective_baseline, cand_score, delta, data
+                )
+                record = {
+                    "exp_id": exp_id,
+                    "rack_id": self._rt.rack,
+                    "status": status,
+                    "baseline_score": effective_baseline,
+                    "candidate_score": cand_score,
+                    "delta_score": delta,
+                    "data": data,
+                }
+                self._latest = record
+                self._rt.hub.emit(
+                    "brain.tuning", None, {"tuning": self.status(), "experiment": record}
+                )
+                return record
+            except BaseException:
                 self.apply_scheduler_config(before_cfg)
-                raise RuntimeError("考场采集未生成候选卷")
-
-        report = await arena.report_json(cand_id, base_id)
-        cand_score_raw = report.get("total_score")
-        cand_score = float(cand_score_raw) if cand_score_raw is not None else None
-        verdict = str(report.get("verdict") or "")
-        delta = (
-            round(cand_score - baseline_score, 3)
-            if cand_score is not None and baseline_score is not None
-            else None
-        )
-
-        keep = (
-            cand_score is not None
-            and (baseline_score is None or cand_score <= baseline_score)
-            and (max_arena_score is None or cand_score <= max_arena_score)
-            and verdict != "HIGH_RISK"
-        )
-        status = "KEPT" if keep else "ROLLED_BACK"
-        if not keep:
-            self.apply_scheduler_config(before_cfg)
-
-        exp_id = f"tx_{uuid.uuid4().hex[:12]}"
-        data = {
-            "baseline_run_id": base_id,
-            "candidate_run_id": cand_id,
-            "verdict": verdict,
-            "before": tunable_snapshot(before_cfg),
-            "after": tunable_snapshot(next_cfg),
-            "patch": applied,
-            "clamp_notes": notes,
-            "rationale": clean_ops_text(why or ("风险分改善，已保留" if keep else "风险分未改善，已回滚"), max_len=120),
-            "max_arena_score": max_arena_score,
-        }
-        await self._rt.store.save_tuning_experiment(
-            self._rt.rack, exp_id, status, baseline_score, cand_score, delta, data
-        )
-        record = {
-            "exp_id": exp_id,
-            "rack_id": self._rt.rack,
-            "status": status,
-            "baseline_score": baseline_score,
-            "candidate_score": cand_score,
-            "delta_score": delta,
-            "data": data,
-        }
-        self._latest = record
-        self._rt.hub.emit("brain.tuning", None, {"tuning": self.status(), "experiment": record})
-        return record
+                raise
 
     async def rollback(self, exp_id: str) -> dict[str, Any]:
-        exp = await self._rt.store.get_tuning_experiment(self._rt.rack, exp_id)
-        if exp is None:
-            raise KeyError(f"未找到调优实验: {exp_id}")
-        data = dict(exp.get("data") or {})
-        before_raw = data.get("before")
-        if not isinstance(before_raw, dict):
-            raise ValueError("实验缺少回滚前参数快照")
-        restored, _, _ = clamp_scheduler_patch(self._rt.cfg.scheduler, before_raw)
-        self.apply_scheduler_config(restored)
-        await self._rt.store.save_tuning_experiment(
-            self._rt.rack,
-            exp_id,
-            "ROLLED_BACK",
-            exp.get("baseline_score"),
-            exp.get("candidate_score"),
-            exp.get("delta_score"),
-            data,
-        )
-        updated = {**exp, "status": "ROLLED_BACK", "data": data}
-        self._latest = updated
-        self._rt.hub.emit("brain.tuning", None, {"tuning": self.status(), "experiment": updated})
-        return updated
+        async with self._lock:
+            exp = await self._rt.store.get_tuning_experiment(self._rt.rack, exp_id)
+            if exp is None:
+                raise KeyError(f"未找到调优实验: {exp_id}")
+            data = dict(exp.get("data") or {})
+            before_raw = data.get("before")
+            if not isinstance(before_raw, dict):
+                raise ValueError("实验缺少回滚前参数快照")
+            restored, _, _ = clamp_scheduler_patch(self._rt.cfg.scheduler, before_raw)
+            self.apply_scheduler_config(restored)
+            await self._rt.store.save_tuning_experiment(
+                self._rt.rack,
+                exp_id,
+                "ROLLED_BACK",
+                exp.get("baseline_score"),
+                exp.get("candidate_score"),
+                exp.get("delta_score"),
+                data,
+            )
+            updated = {**exp, "status": "ROLLED_BACK", "data": data}
+            self._latest = updated
+            self._rt.hub.emit("brain.tuning", None, {"tuning": self.status(), "experiment": updated})
+            return updated

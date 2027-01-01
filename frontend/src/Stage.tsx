@@ -206,7 +206,7 @@ export function Stage({
       selectedIndex < 0 ? 0 : selectedIndex + delta;
     if (nextIdx >= 0 && nextIdx < frames.length) {
       choose(frames[nextIdx]);
-      if (liveStream) show("叠图");
+      if (isVideo) show("叠图");
     }
   };
 
@@ -495,7 +495,7 @@ export function Stage({
                     <Tooltip title="重拍重算">
                       <Button
                         size="small"
-                        disabled={disabled}
+                        disabled={!ready || disabled || s.paused || s.hot}
                         icon={<ReloadOutlined />}
                         onClick={() => decision("replan")}
                       >
@@ -696,7 +696,7 @@ export function Stage({
                   className={"reviewItem" + (isChosen ? " chosen" : "")}
                   onClick={() => {
                     choose(f);
-                    if (liveStream) show("叠图");
+                    if (isVideo) show("叠图");
                     setReviewOpen(false);
                   }}
                 >

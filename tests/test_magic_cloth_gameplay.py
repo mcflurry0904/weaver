@@ -392,6 +392,7 @@ async def test_observer_and_autopilot_brain_play_magic_cloth(tmp_path: Path):
         emitted: list[tuple[str, str | None, dict]] = []
         rt = SimpleNamespace(
             rack="rack_01",
+            run_mode="autopilot",
             slots={"phone_01": fsm},
             cloths=reg,
             macros=engine,

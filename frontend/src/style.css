@@ -173,8 +173,18 @@ header {
 /* Command bar */
 .cmdWrap {
   position: relative;
-  width: clamp(220px, 24vw, 340px);
+  width: clamp(180px, 20vw, 320px);
+  min-width: 170px;
   flex-shrink: 1;
+}
+@media (max-width: 1500px) {
+  header {
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .cmdWrap {
+    width: clamp(180px, 16vw, 240px);
+  }
 }
 .cmdIcon {
   color: #94a3b8;

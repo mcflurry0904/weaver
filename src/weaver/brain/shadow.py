@@ -123,6 +123,17 @@ class ShadowBrain:
         self._decision_count = 0
         self._error_count = 0
         self._lock = asyncio.Lock()
+        self._tune_task: asyncio.Task[dict[str, Any]] | None = None
+
+    async def close(self) -> None:
+        task = self._tune_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        self._tune_task = None
 
     async def restore(self) -> None:
         rows = await self.store.missions(self.rack_id, limit=20)
@@ -614,8 +625,14 @@ class ShadowBrain:
                     if self.is_yielded(slot_id):
                         extra["skipped_reason"] = "human_preempted"
                     elif kind == "recommend_tune":
-                        if self.tuner is None or not self.tuner.status().get("arena_configured"):
+                        if self._mode_getter() != "autopilot":
+                            extra["skipped_reason"] = "mode_changed"
+                        elif actions_taken >= self.cfg.max_actions_per_tick:
+                            extra["skipped_reason"] = "max_actions_reached"
+                        elif self.tuner is None or not self.tuner.status().get("arena_configured"):
                             extra["skipped_reason"] = "arena_unconfigured"
+                        elif self._tune_task is not None and not self._tune_task.done():
+                            extra["skipped_reason"] = "tune_in_progress"
                         elif (
                             self._last_auto_tune_mono > 0
                             and time.monotonic() - self._last_auto_tune_mono
@@ -623,62 +640,100 @@ class ShadowBrain:
                         ):
                             extra["skipped_reason"] = "tune_cooldown"
                         else:
-                            try:
-                                max_score = (
-                                    self.active_mission.spec.max_arena_score
-                                    if self.active_mission
-                                    else None
-                                )
-                                raw_patch = item.params.get("patch")
-                                patch = raw_patch if isinstance(raw_patch, dict) else None
-                                bscore_raw = item.params.get("baseline_score")
-                                bscore = (
-                                    float(bscore_raw)
-                                    if bscore_raw is not None
-                                    else None
-                                )
-                                exp = await self.tuner.run_experiment(
-                                    patch=patch,
-                                    baseline_score=bscore,
-                                    candidate_run_id=str(item.params["candidate_run_id"])
-                                    if item.params.get("candidate_run_id")
-                                    else None,
-                                    max_arena_score=max_score,
-                                    duration_s=int(item.params.get("duration_s") or 15),
-                                    rationale=reason,
-                                )
-                                self._last_auto_tune_mono = time.monotonic()
-                                shadow = False
-                                extra["executed"] = True
-                                extra["exp_id"] = exp["exp_id"]
-                                extra["tune_status"] = exp["status"]
-                                actions_taken += 1
-                            except Exception as exc:
-                                extra["executed"] = False
-                                extra["exec_note"] = clean_ops_text(
-                                    str(exc), max_len=80, fallback="调优实验失败"
-                                )
-                    elif kind in TIER2_KIND_MAP:
-                        prop_kind = TIER2_KIND_MAP[kind]
-                        prop_data = dict(item.params)
-                        if prop_kind == "stop_mission" and mission_id:
-                            prop_data.setdefault("mission_id", mission_id)
-                        prop = await self._create_proposal(
-                            prop_kind, slot_id, action, reason, prop_data
-                        )
-                        extra["proposal_id"] = prop["proposal_id"]
-                    elif kind in TIER1_KINDS and actions_taken < self.cfg.max_actions_per_tick:
-                        executed, note, exec_meta = await self.executor.execute_tier1(
-                            item.model_copy(update={"slot_id": slot_id}),
-                            self.active_mission,
-                        )
-                        shadow = not executed
-                        extra["executed"] = executed
-                        extra["exec_note"] = note
-                        if exec_meta:
-                            extra["exec_meta"] = exec_meta
-                        if executed:
+                            max_score = (
+                                self.active_mission.spec.max_arena_score
+                                if self.active_mission
+                                else None
+                            )
+                            raw_patch = item.params.get("patch")
+                            patch = raw_patch if isinstance(raw_patch, dict) else None
+                            bscore_raw = item.params.get("baseline_score")
+                            bscore = (
+                                float(bscore_raw)
+                                if bscore_raw is not None
+                                else None
+                            )
+                            cand_run_id = (
+                                str(item.params["candidate_run_id"])
+                                if item.params.get("candidate_run_id")
+                                else None
+                            )
+                            duration_s = int(item.params.get("duration_s") or 15)
+                            tuner = self.tuner
+
+                            async def _run_tune(
+                                _tuner: TuningController = tuner,
+                                _patch: dict[str, Any] | None = patch,
+                                _bscore: float | None = bscore,
+                                _cand_id: str | None = cand_run_id,
+                                _max_score: float | None = max_score,
+                                _duration_s: int = duration_s,
+                                _reason: str = reason,
+                            ) -> dict[str, Any]:
+                                try:
+                                    exp = await _tuner.run_experiment(
+                                        patch=_patch,
+                                        baseline_score=_bscore,
+                                        candidate_run_id=_cand_id,
+                                        max_arena_score=_max_score,
+                                        duration_s=_duration_s,
+                                        rationale=_reason,
+                                    )
+                                    self._last_auto_tune_mono = time.monotonic()
+                                    self.emit("brain.updated", None, self.summary())
+                                    return exp
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as exc:
+                                    self._error_count += 1
+                                    self._last_error = clean_ops_text(
+                                        str(exc), max_len=120, fallback="调优实验失败"
+                                    )
+                                    logger.warning("background auto-tune failed: %s", exc)
+                                    self.emit("brain.updated", None, self.summary())
+                                    raise
+
+                            def _on_tune_done(t: asyncio.Task[dict[str, Any]]) -> None:
+                                if not t.cancelled():
+                                    t.exception()
+
+                            self._last_auto_tune_mono = time.monotonic()
+                            self._tune_task = asyncio.create_task(_run_tune())
+                            self._tune_task.add_done_callback(_on_tune_done)
+                            shadow = False
+                            extra["executed"] = True
+                            extra["tune_dispatched"] = True
+                            extra["tune_status"] = "RUNNING"
                             actions_taken += 1
+                    elif kind in TIER2_KIND_MAP:
+                        if self._mode_getter() != "autopilot":
+                            extra["skipped_reason"] = "mode_changed"
+                        else:
+                            prop_kind = TIER2_KIND_MAP[kind]
+                            prop_data = dict(item.params)
+                            if prop_kind == "stop_mission" and mission_id:
+                                prop_data.setdefault("mission_id", mission_id)
+                            prop = await self._create_proposal(
+                                prop_kind, slot_id, action, reason, prop_data
+                            )
+                            extra["proposal_id"] = prop["proposal_id"]
+                    elif kind in TIER1_KINDS:
+                        if self._mode_getter() != "autopilot":
+                            extra["skipped_reason"] = "mode_changed"
+                        elif actions_taken >= self.cfg.max_actions_per_tick:
+                            extra["skipped_reason"] = "max_actions_reached"
+                        else:
+                            executed, note, exec_meta = await self.executor.execute_tier1(
+                                item.model_copy(update={"slot_id": slot_id}),
+                                self.active_mission,
+                            )
+                            shadow = not executed
+                            extra["executed"] = executed
+                            extra["exec_note"] = note
+                            if exec_meta:
+                                extra["exec_meta"] = exec_meta
+                            if executed:
+                                actions_taken += 1
                     elif kind == "inspect_slot" and slot_id:
                         try:
                             inspected = await self.executor.inspect_slot(slot_id, self.llm)
@@ -721,7 +776,7 @@ class ShadowBrain:
             self.emit("brain.updated", None, self.summary())
             return {
                 "skipped": False,
-                "mode": "autopilot" if autopilot_active else "shadow",
+                "mode": "autopilot" if self._mode_getter() == "autopilot" else "shadow",
                 "digest": digest,
                 "summary": self._last_summary,
                 "provider": resp.provider,
@@ -734,9 +789,14 @@ class ShadowBrain:
 
     def summary(self) -> dict[str, Any]:
         arena_ok = bool(self.tuner and self.tuner.status().get("arena_configured"))
-        tune_ready = arena_ok and (
-            self._last_auto_tune_mono == 0.0
-            or time.monotonic() - self._last_auto_tune_mono >= self.cfg.auto_tune_cooldown_s
+        tune_running = self._tune_task is not None and not self._tune_task.done()
+        tune_ready = (
+            arena_ok
+            and not tune_running
+            and (
+                self._last_auto_tune_mono == 0.0
+                or time.monotonic() - self._last_auto_tune_mono >= self.cfg.auto_tune_cooldown_s
+            )
         )
         return {
             "mode": "autopilot" if self._mode_getter() == "autopilot" else "shadow",

@@ -61,7 +61,13 @@ const captions: Record<string, string> = {
   steps: "探索步数",
   goal: "玩法目标（可选）",
 };
-function Parameters({ schema }: { schema: Schema }) {
+function Parameters({
+  schema,
+  keyPrefix = "",
+}: {
+  schema: Schema;
+  keyPrefix?: string;
+}) {
   return (
     <>
       {Object.entries(schema.properties ?? {}).map(([key, field]) => {
@@ -69,7 +75,7 @@ function Parameters({ schema }: { schema: Schema }) {
         const required = schema.required?.includes(key);
         return (
           <Form.Item
-            key={key}
+            key={`${keyPrefix}:${key}`}
             name={key}
             label={title}
             initialValue={
@@ -224,6 +230,7 @@ function Mount({
           </div>
           {cloth ? (
             <Form
+              key={currentKey}
               form={form}
               layout="vertical"
               requiredMark={false}
@@ -271,7 +278,7 @@ function Mount({
                 >
                   <InputNumber precision={0} style={{ width: "100%" }} />
                 </Form.Item>
-                <Parameters schema={cloth.params_schema} />
+                <Parameters schema={cloth.params_schema} keyPrefix={currentKey} />
               </div>
               <b>支持的指令</b>
               <div className="skillList">
@@ -498,12 +505,13 @@ function Launch({ s, path, disabled, ready, run, cloths }: Props) {
                 <p className="hint">{t.unavailable_reason}</p>
               ) : (
                 <Form
+                  key={t.skill}
                   layout="vertical"
                   requiredMark={false}
                   className="params"
                   onFinish={(params) => issue({ skill: t.skill, params })}
                 >
-                  <Parameters schema={t.parameters} />
+                  <Parameters schema={t.parameters} keyPrefix={t.skill} />
                   <Button
                     type="primary"
                     size="small"

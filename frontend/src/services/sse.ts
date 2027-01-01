@@ -115,6 +115,8 @@ export function useCockpit(rackId: string, current: string) {
   const [version, sync] = useState(0);
   const catalog = useCatalog(version);
   const [sentry, observe] = useState<Sentry>();
+  const hasSentry = useRef(false);
+  hasSentry.current = Boolean(sentry);
   const [epoch, refresh] = useState(0);
   const [brainSeq, bumpBrain] = useState(0);
   const [tuningSeq, bumpTuning] = useState(0);
@@ -128,7 +130,13 @@ export function useCockpit(rackId: string, current: string) {
     );
     sse.onerror = () => online(false);
     const consume = (event: MessageEvent) => {
-      const { type, slot_id, payload: p } = JSON.parse(event.data);
+      let parsed: { type: string; slot_id?: string; payload: any };
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const { type, slot_id, payload: p } = parsed;
       if (type === "snapshot") {
         online(true);
         set(p);
@@ -244,7 +252,9 @@ export function useCockpit(rackId: string, current: string) {
       .then((data) => {
         if (!ignore) film({ path, frames: data });
       })
-      .catch(() => message.warning("分镜记录加载失败"));
+      .catch(() => {
+        if (!ignore) message.warning("分镜记录加载失败");
+      });
     return () => {
       ignore = true;
     };
@@ -253,23 +263,30 @@ export function useCockpit(rackId: string, current: string) {
   useEffect(() => {
     if (!rackId || !live) return;
     let closed = false;
-    const timer = window.setTimeout(
-      () => {
+    let timer: number;
+    const poll = (delayMs: number) => {
+      timer = window.setTimeout(() => {
         request<Sentry>("/racks/" + rackId + "/sentry/state")
           .then((data) => {
-            if (!closed) observe(data);
+            if (!closed) {
+              observe(data);
+              poll(4000);
+            }
           })
           .catch(() => {
-            if (!closed) observe(undefined);
+            if (!closed) {
+              observe(undefined);
+              poll(4000);
+            }
           });
-      },
-      sentry ? 4000 : 0,
-    );
+      }, delayMs);
+    };
+    poll(hasSentry.current ? 4000 : 0);
     return () => {
       closed = true;
       clearTimeout(timer);
     };
-  }, [sentry, rackId, live]);
+  }, [rackId, live]);
   const frames = timeline?.path === path ? timeline.frames : [];
   return { state, live, frames, ...catalog, sentry, path, brainSeq, tuningSeq };
 }

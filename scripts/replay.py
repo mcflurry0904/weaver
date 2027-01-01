@@ -9,11 +9,11 @@ from pathlib import Path
 
 import cv2
 
-from weaver.loop.brain import close_button
 from weaver.models import ScreenObservation
 from weaver.policies.web_mock_feed import FeedPolicy
 from weaver.policies.web_mock_target import TargetPolicy
 from weaver.vision.analyzer import find_cards, find_target
+from weaver.vision.popup import close_button
 
 
 def check(ok, reason):
