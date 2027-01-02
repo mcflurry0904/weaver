@@ -30,12 +30,7 @@
    - 三档运行模式：`standby`（待命，默认）/ `cruise`（确定性巡航）/ `autopilot`（分级托管）。
    - 单槽人工操作自动触发让权（`human_yield_s`）；急停或硬件告警强制回落 `standby`。
    - 考场调优（`tuner.py`）参数必须在硬边界内夹紧，采集异常或风险分退化自动回滚。
-2. **已连根拔除（禁止重新引入）**：
-   - `emergency-purge` / `UnarmedPurgeHook`
-   - `POST /api/v1/macros/parse`、`RuleParser`、`MacroParser`
-   - `GET .../telemetry-history`、`StateStore.history`
-   - `src/weaver/clients/ark.py`、`src/weaver/loop/brain.py`、`src/weaver/vision/fallback.py`
-3. **UI 收敛红线**：
+2. **UI 收敛红线**：
    - 保持 Ant Design 5 风格，不引入悬浮聊天气泡或 AI 装饰性图标。
    - `1600×980` 与 `1440×900` 尽量零滚动条。
    - 禁用 AI 味文案（正则：`\b(AI|Agent|HITL|Eval)\b|✨|置信度|让我|loom-arena|评测让路`）。
